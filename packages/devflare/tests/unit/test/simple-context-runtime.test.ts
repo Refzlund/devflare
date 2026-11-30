@@ -6,7 +6,25 @@
 // `client` is preserved while the multi-worker path leaves it null.
 // =============================================================================
 
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+
+// → GOTCHA: Bun's `mock.module()` is process-global and outlives this file. The
+//   unit lane runs every file in ONE process, in directory order, so a mock
+//   that only fakes would reach every file that runs after this one. That
+//   order is the filesystem's: adding unrelated test files on Linux put this
+//   file before simple-context-multi-worker and local-secrets, whose
+//   `new Miniflare()` then built the fake (`runtime.dispose is not a
+//   function`). So each mock below forwards to the real module unless this
+//   file's own tests are running.
+let faking = false
+
+beforeAll(() => {
+	faking = true
+})
+
+afterAll(() => {
+	faking = false
+})
 
 // We mock the two collaborators via module patching at import time.
 const startBridgeBackedTestContextMock = mock(async (_mfConfig: any) => ({
@@ -18,11 +36,30 @@ const startBridgeBackedTestContextMock = mock(async (_mfConfig: any) => ({
 
 const getAvailablePortMock = mock(async () => 5678)
 
+// Loaded before the mocks are installed, so a forwarded call reaches the real
+// export and the real v4→v5 option conversion (toMiniflareOptions) still runs
+// on the boot path.
+const realStartup = await import('../../../src/test/simple-context-startup')
+const realPaths = await import('../../../src/test/simple-context-paths')
+const realMiniflare = await import('miniflare')
+// Held as values now: if Bun patches a module namespace in place, reading them
+// through the namespace later would return the mocks and recurse.
+const RealMiniflare = realMiniflare.Miniflare
+const realStartBridgeBackedTestContext = realStartup.startBridgeBackedTestContext
+const realGetAvailablePort = realPaths.getAvailablePort
+const realResolveTransportFile = realPaths.resolveTransportFile
+
 const miniflareCtorCalls: any[] = []
 class FakeMiniflare {
 	ready = Promise.resolve()
 	private _port: number
 	constructor(opts: any) {
+		if (!faking) {
+			// Outside this file's tests, construct the real thing; a constructor
+			// may return a different object.
+			// biome-ignore lint/correctness/noConstructorReturn: forwarding outside this file's tests
+			return new RealMiniflare(opts) as unknown as FakeMiniflare
+		}
 		miniflareCtorCalls.push(opts)
 		this._port = opts.port
 	}
@@ -32,17 +69,19 @@ class FakeMiniflare {
 }
 
 mock.module('../../../src/test/simple-context-startup', () => ({
-	startBridgeBackedTestContext: startBridgeBackedTestContextMock
+	...realStartup,
+	startBridgeBackedTestContext: (mfConfig: any) =>
+		faking ? startBridgeBackedTestContextMock(mfConfig) : realStartBridgeBackedTestContext(mfConfig)
 }))
 
 mock.module('../../../src/test/simple-context-paths', () => ({
-	getAvailablePort: getAvailablePortMock,
-	resolveTransportFile: () => null
+	...realPaths,
+	getAvailablePort: () => (faking ? getAvailablePortMock() : realGetAvailablePort()),
+	resolveTransportFile: (...args: Parameters<typeof realPaths.resolveTransportFile>) =>
+		faking ? null : realResolveTransportFile(...args)
 }))
 
-// Loaded before the mock is installed: only the Miniflare class is faked, so the
-// real v4→v5 option conversion (toMiniflareOptions) still runs on the boot path.
-const realMiniflare = await import('miniflare')
+// Only the Miniflare class is faked, and only while this file's tests run.
 mock.module('miniflare', () => ({
 	...realMiniflare,
 	Miniflare: FakeMiniflare
