@@ -41,6 +41,8 @@ const ALLOWED: Record<string, string> = {
 		'secrets.local.json is AUTHORED input, not generated output — an instance with its own root must still find the secrets the user wrote',
 	'cli/commands/deploy/prepare.ts':
 		'reads a build directory the user passes on the command line; the literal is a fallback guess for their layout',
+	'test/durable-object-bundle.ts':
+		"per-test temp dirs beside a referenced worker's Durable Object classes",
 	'test/resolve-service-bindings.ts': 'per-test temp dirs beside the entrypoint under test',
 	'test/simple-context-durable-objects.ts': 'a per-test virtual entry path'
 }
