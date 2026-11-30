@@ -5,7 +5,12 @@ import { createConnection } from 'node:net'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execa } from 'execa'
-import { type ContainerConfig, type DevflareConfig, loadConfig } from '../config'
+import {
+	type DefaultPolicyContainerConfig,
+	type DevflareConfig,
+	isDurableObjectPolicyContainer,
+	loadConfig
+} from '../config'
 import { resolveDevConfig } from '../config/dev-config'
 import { findNearestConfig, getAvailablePort, getCallerDirectory } from './simple-context-paths'
 
@@ -89,7 +94,7 @@ export interface LocalContainerState {
 interface ResolvedContainerStart {
 	configDir: string
 	image: string
-	config?: ContainerConfig
+	config?: DefaultPolicyContainerConfig
 }
 
 interface PreparedImage {
@@ -340,6 +345,15 @@ async function resolveContainerStart(
 
 	if (!container) {
 		throw new Error(`Container "${className}" was not found in devflare config.`)
+	}
+
+	// A Durable Object-managed container has no application-wide image: its
+	// Durable Object picks one per `ctx.container.start()`. Starting it here,
+	// outside workerd, would skip the outbound policy the object applies.
+	if (isDurableObjectPolicyContainer(container)) {
+		throw new Error(
+			`Container "${className}" uses the durable_object scheduling policy, so its Durable Object starts it through ctx.container. Drive it through createTestContext() instead, or pass an explicit image to containers.start().`
+		)
 	}
 
 	return {

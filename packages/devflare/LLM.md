@@ -4836,7 +4836,7 @@ That is great once you already opened the right binding page. This index is for 
 | Images | Full local support through Miniflare image bindings, persisted local state, and deterministic pure mocks | `createTestContext()` or `createOfflineEnv()` |
 | Media Transformations | Full local support through Miniflare media bindings and deterministic pure mocks for transform chains | `createTestContext()` or `createOfflineEnv()` with media fixtures |
 | Artifacts | Offline-fixture: repo metadata and token flows can be modeled in memory, not as real Git remotes | `createOfflineEnv()` with artifact fixtures |
-| Containers | Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling | `devflare/test` containers helpers guarded by `shouldSkip.containers` |
+| Containers | Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling; durable_object containers run under workerd on Linux or macOS | `devflare/test` containers helpers guarded by `shouldSkip.containers` |
 | Stream | Full local support through the native Miniflare Stream plugin (a local StreamObject backed by disk persistence) plus a deterministic pure mock for app-level tests | `createTestContext()` or `createOfflineEnv()` |
 | VPC Services | Remote boundary: Miniflare wires VPC services only as a remote proxy client, so there is no offline simulation | a deployed or remote-mode test against the real VPC service |
 | VPC Networks | Remote boundary: Miniflare wires VPC networks only as a remote proxy client, so there is no offline simulation | a deployed or remote-mode test against the real VPC network |
@@ -15908,7 +15908,7 @@ Start with the config, wire the binding into worker code, then use the support s
 | Fact | Value |
 | --- | --- |
 | Config key | `containers` |
-| Authoring shape | `Array<{ className; image; maxInstances?; instanceType?; imageBuildContext? }>` |
+| Authoring shape | `Array<{ className; image; maxInstances?; instanceType?; imageBuildContext? } \| { className; schedulingPolicy: 'durable_object'; images? }>` |
 | Best for | routing requests to a stateful container instance that runs code outside the Workers runtime |
 
 #### Add the binding to config
@@ -15985,6 +15985,88 @@ Devflare can run useful Containers application behavior locally for ordinary dev
 Containers have full local support when Docker or Podman is reachable and the image can be built or inspected without Cloudflare. Devflare builds Dockerfile paths offline-first, runs the container on loopback, and exposes fetch, logs, state, stop, and destroy helpers. Cloudflare still owns deployed rollout, registry availability, SSH, scaling, and hosted platform behavior.
 
 Use Cloudflare when the assertion depends on deployed limits, account state, lifecycle behavior, billing, or other production-only Containers details.
+
+#### Let the Durable Object choose the image: the durable_object scheduling policy
+
+Cloudflare's `durable_object` scheduling policy (public beta) moves the image and instance size out of config and into `ctx.container.start()`. Cloudflare marks the older `default` policy deprecated and stops updating the `@cloudflare/containers` `Container` class after 2026-12-31, so new containers should use this one. The policy is immutable per application: moving an existing application means a new one.
+
+Set `schedulingPolicy: 'durable_object'` and list the images the object may start under `images`. Each key becomes a property of `ctx.container.images`. Devflare compiles the entry to Wrangler's `class_name`, `scheduling_policy`, `name` and `images` and nothing else, because Wrangler rejects `image`, `instance_type`, `max_instances` and rollouts for this policy; the schema refuses them first.
+
+`devflare dev` and `createTestContext()` run it locally the way `wrangler dev` does: they build each Dockerfile image (or reuse or pull a registry image) with Docker or Podman for `linux/amd64`, pull Miniflare's egress interceptor image, and attach the container to the Durable Object in Miniflare. `ctx.container.start()`, `images`, `enableInternet` and the `interceptOutboundHttp()`, `interceptOutboundHttps()` and `interceptAllOutboundHttp()` rules then run against a real local container.
+
+##### Key points
+
+- A named image is either `{ dockerfile, buildContext?, buildVars? }` or `{ image }`, a digest-pinned `registry.cloudflare.com/<account-id>/<repository>@sha256:<digest>`. Between 1 and 100 images, each name 1 to 128 characters.
+- The Durable Object class must use SQLite storage. List it in `new_sqlite_classes`; local runs give container-backed namespaces SQLite storage, as Wrangler does.
+- Outbound intercepts target a `WorkerEntrypoint` through `ctx.exports`, which needs a compatibility date of 2025-11-17 or later. In `createTestContext()`, the `WorkerEntrypoint` classes exported from the Durable Object's own module are exported from the test gateway, so `ctx.exports.<Name>` resolves there too. A service binding also works as a target.
+- HTTPS interception needs the container to trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`.
+- Local runs need Linux or macOS: workerd cannot reach a Windows named pipe, so on Windows devflare refuses and points at WSL, as Wrangler does. Set `DEVFLARE_ENABLE_CONTAINERS=0` to start without containers; `ctx.container` is then undefined. Devflare uses `WRANGLER_DOCKER_HOST` or `DOCKER_HOST` when set, then the engine's own socket.
+- `devflare workspace dev` does not run durable_object containers yet and refuses an app that declares one; run `devflare dev` in that app. The `containers.start()` helper starts only `default`-policy containers.
+- Images are rebuilt each time the config loads; a change inside the container needs a restart.
+
+##### Example — Declare a Durable Object-managed container
+
+```ts
+import { defineConfig } from 'devflare/config'
+
+export default defineConfig({
+	name: 'builder-worker',
+	compatibilityDate: '2026-09-29',
+	files: { durableObjects: 'src/do.*.ts' },
+	bindings: {
+		durableObjects: { BUILDER: 'Builder' }
+	},
+	containers: [
+		{
+			className: 'Builder',
+			schedulingPolicy: 'durable_object',
+			images: {
+				base: { dockerfile: './container/Dockerfile' }
+			}
+		}
+	],
+	migrations: [{ tag: 'v1', new_sqlite_classes: ['Builder'] }]
+})
+```
+
+##### Example — Start it from the Durable Object, with the Internet off and one host allowed
+
+```ts
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
+
+export class AllowRelay extends WorkerEntrypoint {
+	fetch(request: Request) {
+		const url = new URL(request.url)
+		if (url.hostname !== 'relay.example.com') return new Response('Forbidden', { status: 403 })
+		return fetch(request)
+	}
+}
+
+export class Builder extends DurableObject {
+	async ensureStarted() {
+		const container = this.ctx.container!
+		if (container.running) return
+		await container.interceptOutboundHttps('relay.example.com', this.ctx.exports.AllowRelay)
+		container.start({ image: container.images.base, enableInternet: false })
+	}
+}
+```
+
+##### Example — What it compiles to
+
+###### File — .devflare/wrangler.jsonc
+
+```json
+{
+	"containers": [
+		{
+			"class_name": "Builder",
+			"scheduling_policy": "durable_object",
+			"images": { "base": { "dockerfile": "./container/Dockerfile" } }
+		}
+	]
+}
+```
 
 #### Build and reference the image deliberately
 
@@ -16188,7 +16270,7 @@ export default defineConfig({
 
 ##### Key points
 
-- Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling
+- Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling; durable_object containers run under workerd on Linux or macOS
 - The default docs recipe uses `devflare/test` containers helpers guarded by `shouldSkip.containers`.
 - Pure unit tests can use `detectContainerEngine()` / `createContainerManager()` / `containers` when the test only needs deterministic application behavior.
 
@@ -16213,7 +16295,7 @@ Cloudflare Containers docs is the platform reference. Use this internals page wh
 | Question | Cloudflare docs | This Devflare page |
 | --- | --- | --- |
 | Primary focus | Platform reference for the Container class, container instances, and Worker interaction helpers. | How to author `containers`, what the runtime surface looks like, and how Containers fits a Devflare project. |
-| Testing and runtime lens | Cloudflare’s docs focus on the raw binding API, product semantics, and platform limits for the binding itself. | Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling. Use the Devflare guidance when you need the honest local harness or the right remote gate instead of only the product API shape. |
+| Testing and runtime lens | Cloudflare’s docs focus on the raw binding API, product semantics, and platform limits for the binding itself. | Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling; durable_object containers run under workerd on Linux or macOS. Use the Devflare guidance when you need the honest local harness or the right remote gate instead of only the product API shape. |
 | When to open it | When you need the platform contract, limits, APIs, or account-level product details. | When you are wiring, testing, previewing, or reviewing the binding inside a Devflare app. |
 
 ---

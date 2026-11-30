@@ -14,6 +14,7 @@ import {
 	normalizeR2Binding
 } from '../config/schema'
 import type { LocalSecretServiceBindingConfig } from '../secrets/local-secrets'
+import type { MiniflareDurableObjectEntry } from '../test/durable-object-containers'
 import type {
 	buildAiSearchInstancesConfig,
 	buildAiSearchNamespacesConfig,
@@ -116,7 +117,7 @@ export interface MakeMiniflareWorkerOptions {
 	name: string
 	script?: string
 	scriptPath?: string
-	durableObjects?: Record<string, string | { className: string; scriptName: string }>
+	durableObjects?: Record<string, MiniflareDurableObjectEntry>
 	serviceBindings?: Record<string, MiniflareServiceBinding>
 	queueConsumers?: Record<string, Record<string, unknown>>
 	/**

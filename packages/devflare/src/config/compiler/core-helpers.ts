@@ -1,5 +1,12 @@
-import type { DevflareConfig } from '../schema'
+import {
+	type ContainerConfig,
+	type DevflareConfig,
+	type DurableObjectPolicyContainerConfig,
+	isDurableObjectPolicyContainer
+} from '../schema'
 import type { WranglerConfig } from './types'
+
+type WranglerContainer = NonNullable<WranglerConfig['containers']>[number]
 
 export function compileWranglerMigrations(
 	migrations: NonNullable<DevflareConfig['migrations']>
@@ -48,13 +55,40 @@ export function compileModuleOptions(config: DevflareConfig, result: WranglerCon
 	}
 }
 
+/**
+ * Compile the `containers` array to Wrangler's top-level `containers`.
+ *
+ * Writes `result.containers` when the config declares any container, and
+ * leaves it untouched otherwise.
+ *
+ * @param config - The resolved devflare config.
+ * @param result - The Wrangler config being built; mutated in place.
+ */
 export function compileContainers(config: DevflareConfig, result: WranglerConfig): void {
 	if (!config.containers || config.containers.length === 0) {
 		return
 	}
 
-	result.containers = config.containers.map((container) => ({
+	result.containers = config.containers.map(compileContainer)
+}
+
+/**
+ * Compile one container entry, by its scheduling policy.
+ *
+ * @param container - One parsed container entry.
+ * @returns The snake_case Wrangler entry. A `durable_object` entry carries
+ *   `scheduling_policy` and its named `images`; a `default` entry carries
+ *   `scheduling_policy` only when the config spelled it, so configs written
+ *   before the policy existed compile byte-for-byte as before.
+ */
+function compileContainer(container: ContainerConfig): WranglerContainer {
+	if (isDurableObjectPolicyContainer(container)) {
+		return compileDurableObjectPolicyContainer(container)
+	}
+
+	return {
 		class_name: container.className,
+		...(container.schedulingPolicy && { scheduling_policy: container.schedulingPolicy }),
 		image: container.image,
 		...(container.maxInstances !== undefined && { max_instances: container.maxInstances }),
 		...(container.instanceType && { instance_type: container.instanceType }),
@@ -67,5 +101,36 @@ export function compileContainers(config: DevflareConfig, result: WranglerConfig
 		...(container.rolloutStepPercentage !== undefined && {
 			rollout_step_percentage: container.rolloutStepPercentage
 		})
-	}))
+	}
+}
+
+/**
+ * Compile a `durable_object` policy entry to the only fields Wrangler accepts
+ * for it: `class_name`, `scheduling_policy`, `name` and `images`.
+ *
+ * @param container - A Durable Object-managed container entry.
+ * @returns Its Wrangler entry, with each named image in snake_case.
+ */
+function compileDurableObjectPolicyContainer(
+	container: DurableObjectPolicyContainerConfig
+): WranglerContainer {
+	return {
+		class_name: container.className,
+		scheduling_policy: 'durable_object',
+		...(container.name && { name: container.name }),
+		...(container.images && {
+			images: Object.fromEntries(
+				Object.entries(container.images).map(([imageName, image]) => [
+					imageName,
+					'dockerfile' in image
+						? {
+								dockerfile: image.dockerfile,
+								...(image.buildContext && { build_context: image.buildContext }),
+								...(image.buildVars && { build_vars: image.buildVars })
+							}
+						: { image: image.image }
+				])
+			)
+		})
+	}
 }

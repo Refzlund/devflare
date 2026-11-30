@@ -5,10 +5,10 @@ import type {
 	ViteConfigInput,
 	WranglerConfigInput
 } from './schema-types-build'
+import type { ContainerConfigInput } from './schema-types-containers'
 import type { EmailConfigInput } from './schema-types-email'
 import type {
 	AssetsConfigInput,
-	ContainerConfigInput,
 	FilesConfigInput,
 	LimitsConfigInput,
 	MigrationConfigInput,
@@ -571,6 +571,7 @@ export interface DevflareEnvConfigInput
 
 export type * from './schema-types-bindings'
 export type * from './schema-types-build'
+export type * from './schema-types-containers'
 export type * from './schema-types-email'
 export type * from './schema-types-runtime'
 export type * from './schema-types-subscriptions'

@@ -305,4 +305,25 @@ describe('createContainerManager', () => {
 		expect(buildCall?.args).toContain(dockerfile)
 		expect(buildCall?.args).toContain(tempDir)
 	})
+
+	test('refuses to start a durable_object container outside its Durable Object, before touching the engine', async () => {
+		const tempDir = await mkdtemp(join(tmpdir(), 'devflare-container-'))
+		tempDirs.push(tempDir)
+		await writeFile(
+			join(tempDir, 'devflare.config.ts'),
+			`export default {
+	name: 'builder-worker',
+	compatibilityDate: '2026-09-29',
+	containers: [{ className: 'Builder', schedulingPolicy: 'durable_object' }]
+}
+`
+		)
+		const { runner, calls } = createContainerRunner()
+		const manager = createContainerManager({ runner, cwd: tempDir })
+
+		await expect(
+			manager.start('Builder', { configPath: 'devflare.config.ts', port: 8080 })
+		).rejects.toThrow('Drive it through createTestContext()')
+		expect(calls).toEqual([])
+	})
 })

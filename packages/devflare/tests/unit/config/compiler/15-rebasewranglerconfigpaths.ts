@@ -88,5 +88,36 @@ describe('compileConfig', () => {
 				}
 			])
 		})
+
+		test('rebases each named image Dockerfile and build context, and keeps registry images', () => {
+			const rebased = rebaseWranglerConfigPaths('/project', '/project/.devflare', {
+				name: 'my-worker',
+				compatibility_date: '2026-09-29',
+				containers: [
+					{
+						class_name: 'Builder',
+						scheduling_policy: 'durable_object',
+						images: {
+							base: { dockerfile: './container/Dockerfile', build_context: './container' },
+							bare: { dockerfile: './bare/Dockerfile' },
+							pinned: { image: 'registry.cloudflare.com/acct/builder@sha256:abc' }
+						}
+					}
+				]
+			})
+
+			expect(rebased.containers).toEqual([
+				{
+					class_name: 'Builder',
+					scheduling_policy: 'durable_object',
+					images: {
+						base: { dockerfile: '../container/Dockerfile', build_context: '../container' },
+						bare: { dockerfile: '../bare/Dockerfile' },
+						pinned: { image: 'registry.cloudflare.com/acct/builder@sha256:abc' }
+					}
+				}
+			])
+			expect(rebased.containers?.[0]).not.toHaveProperty('image')
+		})
 	})
 })

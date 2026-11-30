@@ -35,6 +35,57 @@ function classSupportsNativeDurableObjectRpc(code: string, className: string): b
 	return nativeRpcPattern.test(code)
 }
 
+/**
+ * Find the `WorkerEntrypoint` classes a module exports, the targets a
+ * container's outbound intercepts reach through `ctx.exports`.
+ *
+ * @param code - Module source.
+ * @returns The exported class names, in source order.
+ */
+function findExportedWorkerEntrypoints(code: string): string[] {
+	const entrypointPattern = /export\s+class\s+(\w+)\s+extends\s+WorkerEntrypoint\b/g
+	return [...code.matchAll(entrypointPattern)].map((match) => match[1])
+}
+
+/** A class the gateway re-exports from a Durable Object module. */
+interface GatewayEntrypointExport {
+	/** The exported class name. */
+	name: string
+	/** The module that exports it. */
+	scriptPath: string
+}
+
+/**
+ * Collect the `WorkerEntrypoint` classes exported beside each container-backed
+ * Durable Object, so `ctx.exports.<Name>` resolves in the test gateway as it
+ * does in the deployed Worker. A plain Durable Object's module keeps exporting
+ * only its class, as before.
+ *
+ * @param doInfos - The Durable Objects bundled into the gateway.
+ * @param containerClassNames - Classes that have a `durable_object` container.
+ * @returns The entrypoints to re-export, without names the gateway already exports.
+ */
+async function findContainerEntrypointExports(
+	doInfos: LocalDurableObjectInfo[],
+	containerClassNames: ReadonlySet<string>
+): Promise<GatewayEntrypointExport[]> {
+	const taken = new Set(doInfos.map((info) => info.className))
+	const exports: GatewayEntrypointExport[] = []
+
+	for (const info of doInfos) {
+		if (!containerClassNames.has(info.className)) continue
+
+		const code = await readFile(info.scriptPath, 'utf-8')
+		for (const name of findExportedWorkerEntrypoints(code)) {
+			if (taken.has(name)) continue
+			taken.add(name)
+			exports.push({ name, scriptPath: info.scriptPath })
+		}
+	}
+
+	return exports
+}
+
 function toGeneratedIdentifier(value: string): string {
 	const normalized = value.replace(/[^A-Za-z0-9_$]/g, '_')
 	return /^[A-Za-z_$]/.test(normalized) ? normalized : `_${normalized}`
@@ -210,7 +261,8 @@ export class ${info.runtimeClassName} {
 function buildVirtualEntrySource(
 	configDir: string,
 	doInfos: LocalDurableObjectInfo[],
-	transportFile: string | null
+	transportFile: string | null,
+	entrypointExports: GatewayEntrypointExport[] = []
 ): string {
 	const virtualImports: string[] = []
 	const virtualExports: string[] = []
@@ -226,6 +278,13 @@ function buildVirtualEntrySource(
 			`import { ${info.className} } from '${info.scriptPath.replace(/\\/g, '/')}'`
 		)
 		virtualExports.push(`export { ${info.className} }`)
+	}
+
+	for (const entrypoint of entrypointExports) {
+		virtualImports.push(
+			`import { ${entrypoint.name} } from '${entrypoint.scriptPath.replace(/\\/g, '/')}'`
+		)
+		virtualExports.push(`export { ${entrypoint.name} }`)
 	}
 
 	if (virtualImports.length === 0) {
@@ -262,9 +321,10 @@ async function describeBundleBuilder(): Promise<string> {
 async function bundleDurableObjectModules(
 	configDir: string,
 	doInfos: LocalDurableObjectInfo[],
-	transportFile: string | null
+	transportFile: string | null,
+	entrypointExports: GatewayEntrypointExport[] = []
 ): Promise<string> {
-	const virtualEntry = buildVirtualEntrySource(configDir, doInfos, transportFile)
+	const virtualEntry = buildVirtualEntrySource(configDir, doInfos, transportFile, entrypointExports)
 	if (!virtualEntry) {
 		return ''
 	}
@@ -323,10 +383,22 @@ async function bundleDurableObjectModules(
 	}
 }
 
+/**
+ * Build the test gateway script and the Durable Object namespaces it serves.
+ *
+ * @param config - The resolved devflare config.
+ * @param configDir - The directory holding it.
+ * @param transportFile - The transport module, relative to `configDir`, or null.
+ * @param containerClassNames - Durable Object classes with a `durable_object`
+ *   container; their modules' `WorkerEntrypoint` classes are exported too, so
+ *   outbound intercepts can target `ctx.exports.<Name>`.
+ * @returns The gateway script, and the class each Durable Object binding runs.
+ */
 export async function buildDurableObjectGateway(
 	config: DevflareConfig,
 	configDir: string,
-	transportFile: string | null
+	transportFile: string | null,
+	containerClassNames: ReadonlySet<string> = new Set()
 ): Promise<{
 	durableObjects?: Record<string, string>
 	script: string
@@ -340,7 +412,13 @@ export async function buildDurableObjectGateway(
 	}
 
 	const { doConfig, doInfos } = await resolveLocalDurableObjects(config, configDir)
-	const bundledCode = await bundleDurableObjectModules(configDir, doInfos, transportFile)
+	const entrypointExports = await findContainerEntrypointExports(doInfos, containerClassNames)
+	const bundledCode = await bundleDurableObjectModules(
+		configDir,
+		doInfos,
+		transportFile,
+		entrypointExports
+	)
 	const wrapperCode = buildWrapperCode(doInfos)
 	const entrypointCode = [workflowEntrypointScript, bundledCode].filter(Boolean).join('\n\n')
 	const nativeRpcBindingNames = doInfos.filter((info) => info.nativeRpc).map((info) => info.name)

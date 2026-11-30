@@ -192,4 +192,76 @@ describe('buildMiniflareDevConfig', () => {
 		expect(browserWorker.script).toContain('http://127.0.0.1:9911')
 		expect(browserWorker.script).not.toContain('8788')
 	})
+
+	describe('durable_object containers', () => {
+		const doResult = {
+			bundles: new Map([
+				['BUILDER', 'C:/repo/site/.devflare/do-bundles/Builder/index.js'],
+				['COUNTER', 'C:/repo/site/.devflare/do-bundles/Counter/index.js']
+			]),
+			classes: new Map([
+				['BUILDER', 'Builder'],
+				['COUNTER', 'Counter']
+			]),
+			sourceFiles: new Map(),
+			errors: []
+		}
+		const localContainers = {
+			engine: 'docker' as const,
+			containerEngine: { localDocker: { socketPath: 'unix:///var/run/docker.sock' } },
+			containersByClassName: new Map([
+				['Builder', { images: [{ name: 'base', image: 'devflare-dev/builder-base:1' }] }]
+			])
+		}
+
+		test('attaches the container to the Durable Object worker that defines its class, and sets the engine', () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({ config: { name: 'site-worker' }, doResult, localContainers })
+			)
+
+			const builderWorker = mfConfig.workers.find(
+				(worker: { name: string }) => worker.name === 'do-builder'
+			)
+			const counterWorker = mfConfig.workers.find(
+				(worker: { name: string }) => worker.name === 'do-counter'
+			)
+			expect(builderWorker.durableObjects).toEqual({
+				BUILDER: {
+					className: 'Builder',
+					useSQLite: true,
+					container: { images: [{ name: 'base', image: 'devflare-dev/builder-base:1' }] }
+				}
+			})
+			expect(counterWorker.durableObjects).toEqual({ COUNTER: 'Counter' })
+			expect(mfConfig.containerEngine).toEqual(localContainers.containerEngine)
+			expect(mfConfig.workers[0].durableObjects.BUILDER).toEqual({
+				className: 'Builder',
+				scriptName: 'do-builder'
+			})
+		})
+
+		test('leaves every Durable Object and the engine untouched without prepared containers', () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({ config: { name: 'site-worker' }, doResult })
+			)
+
+			const builderWorker = mfConfig.workers.find(
+				(worker: { name: string }) => worker.name === 'do-builder'
+			)
+			expect(builderWorker.durableObjects).toEqual({ BUILDER: 'Builder' })
+			expect(mfConfig).not.toHaveProperty('containerEngine')
+		})
+
+		test('refuses a container whose class no bundled Durable Object defines', () => {
+			expect(() =>
+				buildMiniflareDevConfig(
+					buildBaseInput({
+						config: { name: 'site-worker' },
+						doResult: { ...doResult, bundles: new Map(), classes: new Map() },
+						localContainers
+					})
+				)
+			).toThrow('no Durable Object in files.durableObjects defines that class')
+		})
+	})
 })

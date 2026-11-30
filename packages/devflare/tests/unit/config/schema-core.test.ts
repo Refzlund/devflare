@@ -458,6 +458,131 @@ describe('configSchema', () => {
 			}
 		})
 
+		test('accepts a durable_object scheduling-policy container with named images', () => {
+			const container = {
+				className: 'Builder',
+				schedulingPolicy: 'durable_object',
+				name: 'builder',
+				images: {
+					base: {
+						dockerfile: './container/Dockerfile',
+						buildContext: './container',
+						buildVars: { BUN_VERSION: '1.4.2' }
+					},
+					pinned: {
+						image: `registry.cloudflare.com/acct/builder@sha256:${'a'.repeat(64)}`
+					}
+				}
+			}
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [container]
+			})
+
+			expect(result.success).toBe(true)
+			if (result.success) {
+				expect(result.data.containers?.[0]).toEqual(container)
+			}
+		})
+
+		test('accepts a durable_object container with no named images', () => {
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [{ className: 'Sandbox', schedulingPolicy: 'durable_object' }]
+			})
+
+			expect(result.success).toBe(true)
+		})
+
+		test('accepts an explicit default scheduling policy beside the application image', () => {
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [{ className: 'Api', schedulingPolicy: 'default', image: './Dockerfile' }]
+			})
+
+			expect(result.success).toBe(true)
+		})
+
+		test.each([
+			['an application-wide image', { image: './Dockerfile' }],
+			['maxInstances', { maxInstances: 2 }],
+			['instanceType', { instanceType: 'basic' }],
+			['rolloutStepPercentage', { rolloutStepPercentage: 100 }]
+		])('rejects %s on a durable_object container, as Wrangler does', (_label, extra) => {
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [
+					{
+						className: 'Builder',
+						schedulingPolicy: 'durable_object',
+						images: { base: { dockerfile: './Dockerfile' } },
+						...extra
+					}
+				]
+			})
+
+			expect(result.success).toBe(false)
+		})
+
+		test.each([
+			['both a dockerfile and an image', { base: { dockerfile: './Dockerfile', image: 'x' } }],
+			['neither a dockerfile nor an image', { base: {} }],
+			['a build context on a registry image', { base: { image: 'x', buildContext: '.' } }],
+			['an empty map', {}],
+			['an empty image name', { '': { dockerfile: './Dockerfile' } }],
+			['an image name over 128 characters', { ['n'.repeat(129)]: { dockerfile: './Dockerfile' } }],
+			[
+				'more than 100 images',
+				Object.fromEntries(
+					Array.from({ length: 101 }, (_, index) => [`i${index}`, { dockerfile: './Dockerfile' }])
+				)
+			]
+		])('rejects named images with %s', (_label, images) => {
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [{ className: 'Builder', schedulingPolicy: 'durable_object', images }]
+			})
+
+			expect(result.success).toBe(false)
+		})
+
+		test('accepts exactly 100 named images and a 128-character name', () => {
+			const images = Object.fromEntries(
+				Array.from({ length: 100 }, (_, index) => [
+					index === 0 ? 'n'.repeat(128) : `i${index}`,
+					{ dockerfile: './Dockerfile' }
+				])
+			)
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [{ className: 'Builder', schedulingPolicy: 'durable_object', images }]
+			})
+
+			expect(result.success).toBe(true)
+		})
+
+		test('rejects named images on a default-policy container', () => {
+			const result = configSchema.safeParse({
+				name: 'my-worker',
+				compatibilityDate: '2026-09-29',
+				containers: [
+					{
+						className: 'Api',
+						image: './Dockerfile',
+						images: { base: { dockerfile: './Dockerfile' } }
+					}
+				]
+			})
+
+			expect(result.success).toBe(false)
+		})
+
 		test('rejects Containers config without a class name', () => {
 			const result = configSchema.safeParse({
 				name: 'my-worker',

@@ -88,6 +88,42 @@ export function isolateViteBuildOutputPaths(
 	}
 }
 
+type WranglerNamedContainerImages = NonNullable<
+	NonNullable<WranglerConfig['containers']>[number]['images']
+>
+
+/**
+ * Rebase each named image's Dockerfile and build context from the project
+ * root onto the directory the Wrangler config is written to. Wrangler
+ * resolves both relative to its config file. A registry `image` is a
+ * reference, not a path, and is kept as written.
+ *
+ * @param projectRoot - Directory the devflare paths are relative to.
+ * @param configDir - Directory the Wrangler config is written to.
+ * @param images - A `durable_object` entry's named images.
+ * @returns The same map with its local paths rebased.
+ */
+function rebaseNamedContainerImages(
+	projectRoot: string,
+	configDir: string,
+	images: WranglerNamedContainerImages
+): WranglerNamedContainerImages {
+	return Object.fromEntries(
+		Object.entries(images).map(([imageName, image]) => [
+			imageName,
+			'dockerfile' in image
+				? {
+						...image,
+						dockerfile: rebasePathForConfigDir(projectRoot, configDir, image.dockerfile),
+						...(image.build_context && {
+							build_context: rebasePathForConfigDir(projectRoot, configDir, image.build_context)
+						})
+					}
+				: image
+		])
+	)
+}
+
 export function rebaseWranglerConfigPaths(
 	projectRoot: string,
 	configDir: string,
@@ -108,15 +144,20 @@ export function rebaseWranglerConfigPaths(
 			? {
 					containers: config.containers.map((container) => ({
 						...container,
-						image: isLocalContainerPath(container.image)
-							? rebasePathForConfigDir(projectRoot, configDir, container.image)
-							: container.image,
+						...(container.image !== undefined && {
+							image: isLocalContainerPath(container.image)
+								? rebasePathForConfigDir(projectRoot, configDir, container.image)
+								: container.image
+						}),
 						...(container.image_build_context && {
 							image_build_context: rebasePathForConfigDir(
 								projectRoot,
 								configDir,
 								container.image_build_context
 							)
+						}),
+						...(container.images && {
+							images: rebaseNamedContainerImages(projectRoot, configDir, container.images)
 						})
 					}))
 				}

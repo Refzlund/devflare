@@ -15,6 +15,11 @@ import type { DevflareConfig } from '../config'
 import { getSingleBrowserBindingName } from '../config/schema'
 import { buildLocalSecretServiceBindingConfig } from '../secrets/local-secrets'
 import { buildLocalBindingShimServiceConfig } from '../shims/local-media-bindings'
+import {
+	attachDurableObjectContainers,
+	type MiniflareDurableObjectContainerOption,
+	type PreparedLocalDurableObjectContainers
+} from '../test/durable-object-containers'
 import type { resolveServiceBindings } from '../test/resolve-service-bindings'
 import { generatedDir } from '../utils/generated-dir'
 import type { RouteDiscoveryResult } from '../worker-entry/routes'
@@ -84,6 +89,12 @@ export interface BuildMiniflareDevConfigInput {
 	 * unchanged.
 	 */
 	additionalInjectedVars?: Record<string, string>
+	/**
+	 * Prepared `durable_object` policy containers. Each is attached to the
+	 * Durable Object worker that defines its class, so `ctx.container` is real
+	 * there; `null` or omitted leaves every Durable Object without a container.
+	 */
+	localContainers?: PreparedLocalDurableObjectContainers | null
 	logger?: ConsolaInstance
 }
 
@@ -133,6 +144,7 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 		serviceBindingResolution,
 		r2PresignSecret,
 		additionalInjectedVars,
+		localContainers,
 		logger
 	} = input
 
@@ -335,9 +347,13 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 			const workerConfig = createWorkerConfig({
 				name: workerName,
 				scriptPath: bundlePath,
-				durableObjects: {
-					[bindingName]: className
-				},
+				durableObjects: localContainers
+					? attachDurableObjectContainers(
+							{ [bindingName]: className },
+							new Map([[bindingName, className]]),
+							pickContainerFor(localContainers.containersByClassName, className)
+						)
+					: { [bindingName]: className },
 				serviceBindings: createServiceBindings(
 					browserBindingName
 						? {
@@ -383,8 +399,13 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 		}
 	}
 
+	if (localContainers) {
+		assertEveryContainerHasAWorker(localContainers, doResult)
+	}
+
 	return {
 		...sharedOptions,
+		...(localContainers && { containerEngine: localContainers.containerEngine }),
 		workers: [
 			gatewayWorker,
 			...workers,
@@ -392,5 +413,44 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 			...localSecretServiceBindingConfig.workers,
 			...localBindingShimServiceConfig.workers
 		]
+	}
+}
+
+/**
+ * Narrow the prepared containers to the one class a Durable Object worker
+ * defines, so attaching never reports another worker's class as unattached.
+ *
+ * @param containersByClassName - Every prepared container option.
+ * @param className - The class this worker defines.
+ * @returns A map holding that class's option, or an empty map.
+ */
+function pickContainerFor(
+	containersByClassName: Map<string, MiniflareDurableObjectContainerOption>,
+	className: string
+): Map<string, MiniflareDurableObjectContainerOption> {
+	const container = containersByClassName.get(className)
+	return container === undefined ? new Map() : new Map([[className, container]])
+}
+
+/**
+ * Refuse a container whose class no Durable Object worker defines, which
+ * would otherwise leave its `ctx.container` silently undefined.
+ *
+ * @param localContainers - The prepared containers.
+ * @param doResult - The bundled Durable Objects.
+ * @throws When a container's class has no bundled Durable Object.
+ */
+function assertEveryContainerHasAWorker(
+	localContainers: PreparedLocalDurableObjectContainers,
+	doResult: DOBundleResult | null
+): void {
+	const bundledClasses = new Set(doResult?.classes.values() ?? [])
+	const missing = [...localContainers.containersByClassName.keys()].filter(
+		(className) => !bundledClasses.has(className)
+	)
+	if (missing.length > 0) {
+		throw new Error(
+			`durable_object containers name ${missing.map((name) => `"${name}"`).join(', ')}, but no Durable Object in files.durableObjects defines that class.`
+		)
 	}
 }

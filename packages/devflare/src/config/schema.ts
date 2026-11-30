@@ -356,6 +356,8 @@ export {
 export type {
 	AssetsConfig,
 	ContainerConfig,
+	DefaultPolicyContainerConfig,
+	DurableObjectPolicyContainerConfig,
 	MigrationConfig,
 	ModuleRuleConfig,
 	PlacementConfig,
@@ -366,6 +368,7 @@ export type {
 	TailConsumerConfig,
 	WsRouteConfig
 } from './schema-runtime'
+export { isDurableObjectPolicyContainer } from './schema-runtime'
 export type {
 	AiBindingInput,
 	AiSearchInstanceBindingInput,
@@ -381,6 +384,7 @@ export type {
 	D1BindingByIdInput,
 	D1BindingByNameInput,
 	D1BindingInput,
+	DefaultPolicyContainerConfigInput,
 	DevflareConfigInput,
 	DevflareEnvConfigInput,
 	DispatchNamespaceBindingInput,
@@ -388,6 +392,9 @@ export type {
 	DispatchNamespaceOutboundInput,
 	DurableObjectBindingInput,
 	DurableObjectBindingObjectInput,
+	DurableObjectContainerDockerfileImageInput,
+	DurableObjectContainerRegistryImageInput,
+	DurableObjectPolicyContainerConfigInput,
 	FilesConfigInput,
 	FlagshipBindingInput,
 	HyperdriveBindingByIdInput,

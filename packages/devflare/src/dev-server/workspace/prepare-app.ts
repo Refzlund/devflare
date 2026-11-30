@@ -27,6 +27,11 @@ import {
 	getSingleBrowserBindingName,
 	normalizeR2Binding
 } from '../../config/schema'
+import {
+	areLocalContainersDisabled,
+	ENABLE_CONTAINERS_ENV,
+	planLocalDurableObjectContainers
+} from '../../test/durable-object-containers'
 import { resolveServiceBindings } from '../../test/resolve-service-bindings'
 import { generatedDir } from '../../utils/generated-dir'
 import { prepareComposedWorkerEntrypoint } from '../../worker-entry/composed-worker'
@@ -223,6 +228,8 @@ export async function prepareWorkspaceApp(
 		await browserShim.start()
 	}
 
+	assertNoLocalDurableObjectContainers(appName, config, appCwd)
+
 	// --- build this app's worker set (reused verbatim) ------------------------
 	const built = buildMiniflareDevConfig({
 		config,
@@ -274,4 +281,31 @@ export async function prepareWorkspaceApp(
 		sendEmailBindings: config.bindings?.sendEmail ?? {},
 		sharedIds
 	}
+}
+
+/**
+ * Refuse an app whose config declares `durable_object` policy containers. The
+ * workspace coordinator builds one shared Miniflare from each app's workers and
+ * carries no container engine, so such an app would run with `ctx.container`
+ * silently undefined.
+ *
+ * @param appName - The workspace app, for the message.
+ * @param config - Its resolved config.
+ * @param appCwd - Its directory.
+ * @throws When the app has a Durable Object-managed container and
+ *   `DEVFLARE_ENABLE_CONTAINERS=0` is not set.
+ */
+export function assertNoLocalDurableObjectContainers(
+	appName: string,
+	config: DevflareConfig,
+	appCwd: string
+): void {
+	if (areLocalContainersDisabled(process.env)) return
+	const containers = planLocalDurableObjectContainers(config, appCwd)
+	if (containers.length === 0) return
+
+	const classNames = containers.map((container) => container.className).join(', ')
+	throw new Error(
+		`Workspace app "${appName}" declares durable_object containers (${classNames}), which workspace dev does not run yet. Run \`devflare dev\` in that app, or set ${ENABLE_CONTAINERS_ENV}=0 to start it without containers.`
+	)
 }

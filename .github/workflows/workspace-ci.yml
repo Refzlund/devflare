@@ -80,3 +80,51 @@ jobs:
       - name: Run cached devflare validation lane
         shell: bash
         run: bun run devflare:ci
+
+  # Starts a real durable_object scheduling-policy container through
+  # createTestContext(): devflare builds the image, workerd drives it through
+  # ctx.container, and the test checks enableInternet: false and the outbound
+  # intercepts. The runner's Docker engine is what the validate lane lacks a
+  # flag for, so it runs here alone, and a skip fails the job.
+  durable-object-containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEVFLARE_CONTAINER_TESTS: "1"
+      DEVFLARE_CONTAINER_TESTS_REQUIRED: "1"
+      DEVFLARE_CONTAINER_ENGINE: docker
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-1.4.2-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-1.4.2-
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: bun install --frozen-lockfile
+
+      - name: Docker engine
+        shell: bash
+        run: docker info --format '{{.ServerVersion}} {{.OperatingSystem}}'
+
+      - name: Run the durable_object container test
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/durable-object-container.test.ts --max-concurrency=1

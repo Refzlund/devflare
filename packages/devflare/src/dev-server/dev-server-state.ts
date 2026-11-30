@@ -16,6 +16,7 @@ import type { DevflareConfig } from '../config'
 import type { OutboundEmailService } from '../email/host-service'
 import type { InboundEmailPoller } from '../email/inbound-poller'
 import type { ResolvedEmailRuntime } from '../email/runtime-config'
+import type { PreparedLocalDurableObjectContainers } from '../test/durable-object-containers'
 import type { resolveServiceBindings } from '../test/resolve-service-bindings'
 import { clearEmailDeliverySink } from '../utils/email-delivery'
 import { clearLocalSendEmailBindings } from '../utils/send-email'
@@ -41,6 +42,8 @@ export interface DevServerState {
 	viteProcess: import('node:child_process').ChildProcess | null
 	config: DevflareConfig | null
 	serviceBindingResolution: Awaited<ReturnType<typeof resolveServiceBindings>> | null
+	/** Prepared `durable_object` containers, rebuilt each time the config loads. */
+	localContainers: PreparedLocalDurableObjectContainers | null
 	browserShim: BrowserShim | null
 	browserShimPort: number
 	mainWorkerSurfacePaths: WorkerSurfacePaths
@@ -79,6 +82,7 @@ export function createDevServerState(initial: {
 		viteProcess: null,
 		config: null,
 		serviceBindingResolution: null,
+		localContainers: null,
 		browserShim: null,
 		browserShimPort: initial.browserShimPort ?? 8788,
 		mainWorkerSurfacePaths: {

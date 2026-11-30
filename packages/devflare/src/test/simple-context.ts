@@ -19,6 +19,11 @@ import { __setTestContext, type EnvDisposeOptions } from '../env'
 import { setEmailDeliverySink } from '../utils/email-delivery'
 import { extractBindingHints } from './binding-hints'
 import {
+	attachDurableObjectContainers,
+	getDurableObjectBindingClassNames,
+	prepareLocalDurableObjectContainers
+} from './durable-object-containers'
+import {
 	hasCrossWorkerDOs,
 	hasServiceBindings,
 	resolveDOBindings,
@@ -136,10 +141,24 @@ export async function createTestContext(configPath?: string): Promise<void> {
 		state.transportDecode = await loadTransportDecoders(configDir, transportFile)
 	}
 
-	const gateway = await buildDurableObjectGateway(config, configDir, transportFile)
+	const localContainers = await prepareLocalDurableObjectContainers({ config, configDir })
+	const gateway = await buildDurableObjectGateway(
+		config,
+		configDir,
+		transportFile,
+		new Set(localContainers?.containersByClassName.keys())
+	)
 	mfConfig.script = gateway.script
 	if (gateway.durableObjects) {
 		mfConfig.durableObjects = gateway.durableObjects
+	}
+	if (localContainers) {
+		mfConfig.containerEngine = localContainers.containerEngine
+		mfConfig.durableObjects = attachDurableObjectContainers(
+			mfConfig.durableObjects ?? {},
+			getDurableObjectBindingClassNames(config),
+			localContainers.containersByClassName
+		)
 	}
 
 	const hasMultiWorkerServices =

@@ -149,7 +149,16 @@ export interface WranglerConfig {
 	}>
 	containers?: Array<{
 		class_name: string
-		image: string
+		/** Omitted means `default`; `durable_object` lets `ctx.container.start()` pick the image. */
+		scheduling_policy?: 'default' | 'durable_object'
+		/** Application-wide image; `default` policy only. */
+		image?: string
+		/** Named images for `ctx.container.images`; `durable_object` policy only. */
+		images?: Record<
+			string,
+			| { dockerfile: string; build_context?: string; build_vars?: Record<string, string> }
+			| { image: string }
+		>
 		max_instances?: number
 		instance_type?: string
 		name?: string

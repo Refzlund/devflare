@@ -13,6 +13,7 @@ import { checkRemoteBindingRequirements } from '../cli/wrangler-auth'
 import { resolveDevConfig } from '../config/dev-config'
 import { EnvVarResolutionError, getDevflareDotenvPaths } from '../config/env-vars'
 import { loadConfig } from '../config/loader'
+import { prepareLocalDurableObjectContainers } from '../test/durable-object-containers'
 import { resolveServiceBindings } from '../test/resolve-service-bindings'
 import { generatedDir } from '../utils/generated-dir'
 import { toMiniflareOptions } from '../utils/miniflare-options'
@@ -301,6 +302,7 @@ export function createDevServer(options: DevServerOptions): DevServer {
 			doResult,
 			serviceBindingResolution: state.serviceBindingResolution,
 			r2PresignSecret,
+			localContainers: state.localContainers,
 			logger
 		})
 	}
@@ -429,12 +431,15 @@ export function createDevServer(options: DevServerOptions): DevServer {
 			cwd,
 			configPath: state.resolvedWorkerConfigPath ?? configPath
 		})
+		const configDir = state.resolvedWorkerConfigPath ? dirname(state.resolvedWorkerConfigPath) : cwd
 		state.serviceBindingResolution = state.config.bindings?.services
-			? await resolveServiceBindings(
-					state.config,
-					state.resolvedWorkerConfigPath ? dirname(state.resolvedWorkerConfigPath) : cwd
-				)
+			? await resolveServiceBindings(state.config, configDir)
 			: null
+		state.localContainers = await prepareLocalDurableObjectContainers({
+			config: state.config,
+			configDir,
+			onProgress: (message) => logger?.info(message)
+		})
 	}
 
 	/**

@@ -61,5 +61,70 @@ describe('compileConfig', () => {
 				}
 			])
 		})
+
+		test('compiles a durable_object container to the fields Wrangler accepts for that policy', () => {
+			const result = compileConfig({
+				...baseConfig,
+				containers: [
+					{
+						className: 'Builder',
+						schedulingPolicy: 'durable_object',
+						name: 'builder',
+						images: {
+							base: {
+								dockerfile: './container/Dockerfile',
+								buildContext: './container',
+								buildVars: { BUN_VERSION: '1.4.2' }
+							},
+							plain: { dockerfile: './plain/Dockerfile' },
+							pinned: { image: 'registry.cloudflare.com/acct/builder@sha256:abc' }
+						}
+					}
+				]
+			})
+
+			expect(result.containers).toEqual([
+				{
+					class_name: 'Builder',
+					scheduling_policy: 'durable_object',
+					name: 'builder',
+					images: {
+						base: {
+							dockerfile: './container/Dockerfile',
+							build_context: './container',
+							build_vars: { BUN_VERSION: '1.4.2' }
+						},
+						plain: { dockerfile: './plain/Dockerfile' },
+						pinned: { image: 'registry.cloudflare.com/acct/builder@sha256:abc' }
+					}
+				}
+			])
+		})
+
+		test('compiles a durable_object container with no images to class and policy alone', () => {
+			const result = compileConfig({
+				...baseConfig,
+				containers: [{ className: 'Sandbox', schedulingPolicy: 'durable_object' }]
+			})
+
+			expect(result.containers).toEqual([
+				{ class_name: 'Sandbox', scheduling_policy: 'durable_object' }
+			])
+		})
+
+		test('writes scheduling_policy for a default container only when the config spells it', () => {
+			const result = compileConfig({
+				...baseConfig,
+				containers: [
+					{ className: 'Explicit', schedulingPolicy: 'default', image: './Dockerfile' },
+					{ className: 'Implicit', image: './Dockerfile' }
+				]
+			})
+
+			expect(result.containers).toEqual([
+				{ class_name: 'Explicit', scheduling_policy: 'default', image: './Dockerfile' },
+				{ class_name: 'Implicit', image: './Dockerfile' }
+			])
+		})
 	})
 })

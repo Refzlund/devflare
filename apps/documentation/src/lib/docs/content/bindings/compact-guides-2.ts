@@ -385,9 +385,10 @@ test('creates an in-memory artifact repo', async () => {
 		categoryDescription:
 			'Cloudflare Containers config plus a Worker route that hands requests to a container-backed Durable Object.',
 		configKey: 'containers',
-		authoringShape: 'Array<{ className; image; maxInstances?; instanceType?; imageBuildContext? }>',
+		authoringShape:
+			"Array<{ className; image; maxInstances?; instanceType?; imageBuildContext? } | { className; schedulingPolicy: 'durable_object'; images? }>",
 		localStory:
-			'Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling',
+			'Offline-native only when an explicit Docker/Podman engine is available and the image can run without pulling; durable_object containers run under workerd on Linux or macOS',
 		sourcePages: [
 			'packages/devflare/src/config/schema-runtime.ts',
 			'packages/devflare/src/config/compiler.ts',
@@ -396,6 +397,9 @@ test('creates an in-memory artifact repo', async () => {
 			'https://developers.cloudflare.com/containers/get-started/',
 			'https://developers.cloudflare.com/containers/platform-details/image-management/',
 			'https://developers.cloudflare.com/containers/container-class/',
+			'https://developers.cloudflare.com/containers/configuration/scheduling-policy/',
+			'https://developers.cloudflare.com/containers/api/durable-object-container/',
+			'https://developers.cloudflare.com/containers/platform-details/outbound-traffic/',
 			'https://developers.cloudflare.com/workers/wrangler/configuration/#containers'
 		],
 		compileTarget: 'Wrangler `containers`',
@@ -476,6 +480,86 @@ test('container engine detection is explicit', async () => {
 })`
 		},
 		overviewSections: [
+			{
+				id: 'container-durable-object-policy',
+				title: 'Let the Durable Object choose the image: the durable_object scheduling policy',
+				paragraphs: [
+					"Cloudflare's `durable_object` scheduling policy (public beta) moves the image and instance size out of config and into `ctx.container.start()`. Cloudflare marks the older `default` policy deprecated and stops updating the `@cloudflare/containers` `Container` class after 2026-12-31, so new containers should use this one. The policy is immutable per application: moving an existing application means a new one.",
+					"Set `schedulingPolicy: 'durable_object'` and list the images the object may start under `images`. Each key becomes a property of `ctx.container.images`. Devflare compiles the entry to Wrangler's `class_name`, `scheduling_policy`, `name` and `images` and nothing else, because Wrangler rejects `image`, `instance_type`, `max_instances` and rollouts for this policy; the schema refuses them first.",
+					"`devflare dev` and `createTestContext()` run it locally the way `wrangler dev` does: they build each Dockerfile image (or reuse or pull a registry image) with Docker or Podman for `linux/amd64`, pull Miniflare's egress interceptor image, and attach the container to the Durable Object in Miniflare. `ctx.container.start()`, `images`, `enableInternet` and the `interceptOutboundHttp()`, `interceptOutboundHttps()` and `interceptAllOutboundHttp()` rules then run against a real local container."
+				],
+				snippets: [
+					{
+						title: 'Declare a Durable Object-managed container',
+						language: 'ts',
+						code: String.raw`import { defineConfig } from 'devflare/config'
+
+export default defineConfig({
+	name: 'builder-worker',
+	compatibilityDate: '2026-09-29',
+	files: { durableObjects: 'src/do.*.ts' },
+	bindings: {
+		durableObjects: { BUILDER: 'Builder' }
+	},
+	containers: [
+		{
+			className: 'Builder',
+			schedulingPolicy: 'durable_object',
+			images: {
+				base: { dockerfile: './container/Dockerfile' }
+			}
+		}
+	],
+	migrations: [{ tag: 'v1', new_sqlite_classes: ['Builder'] }]
+})`
+					},
+					{
+						title: 'Start it from the Durable Object, with the Internet off and one host allowed',
+						language: 'ts',
+						code: String.raw`import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
+
+export class AllowRelay extends WorkerEntrypoint {
+	fetch(request: Request) {
+		const url = new URL(request.url)
+		if (url.hostname !== 'relay.example.com') return new Response('Forbidden', { status: 403 })
+		return fetch(request)
+	}
+}
+
+export class Builder extends DurableObject {
+	async ensureStarted() {
+		const container = this.ctx.container!
+		if (container.running) return
+		await container.interceptOutboundHttps('relay.example.com', this.ctx.exports.AllowRelay)
+		container.start({ image: container.images.base, enableInternet: false })
+	}
+}`
+					},
+					{
+						title: 'What it compiles to',
+						language: 'json',
+						filename: '.devflare/wrangler.jsonc',
+						code: String.raw`{
+	"containers": [
+		{
+			"class_name": "Builder",
+			"scheduling_policy": "durable_object",
+			"images": { "base": { "dockerfile": "./container/Dockerfile" } }
+		}
+	]
+}`
+					}
+				],
+				bullets: [
+					'A named image is either `{ dockerfile, buildContext?, buildVars? }` or `{ image }`, a digest-pinned `registry.cloudflare.com/<account-id>/<repository>@sha256:<digest>`. Between 1 and 100 images, each name 1 to 128 characters.',
+					'The Durable Object class must use SQLite storage. List it in `new_sqlite_classes`; local runs give container-backed namespaces SQLite storage, as Wrangler does.',
+					"Outbound intercepts target a `WorkerEntrypoint` through `ctx.exports`, which needs a compatibility date of 2025-11-17 or later. In `createTestContext()`, the `WorkerEntrypoint` classes exported from the Durable Object's own module are exported from the test gateway, so `ctx.exports.<Name>` resolves there too. A service binding also works as a target.",
+					'HTTPS interception needs the container to trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`.',
+					"Local runs need Linux or macOS: workerd cannot reach a Windows named pipe, so on Windows devflare refuses and points at WSL, as Wrangler does. Set `DEVFLARE_ENABLE_CONTAINERS=0` to start without containers; `ctx.container` is then undefined. Devflare uses `WRANGLER_DOCKER_HOST` or `DOCKER_HOST` when set, then the engine's own socket.",
+					'`devflare workspace dev` does not run durable_object containers yet and refuses an app that declares one; run `devflare dev` in that app. The `containers.start()` helper starts only `default`-policy containers.',
+					'Images are rebuilt each time the config loads; a change inside the container needs a restart.'
+				]
+			},
 			{
 				id: 'container-image-workflow',
 				title: 'Build and reference the image deliberately',

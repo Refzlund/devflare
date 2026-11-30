@@ -282,6 +282,16 @@ In the support matrix, containers are classified ✅ full local: Devflare can
 launch local Docker/Podman containers in explicit tests when an engine and cached
 images are available.
 
+A container under the **`durable_object` scheduling policy** (`schedulingPolicy:
+'durable_object'`) runs differently, the way `wrangler dev` runs it: `devflare dev`
+and `createTestContext()` build its named images (pulling base layers as Docker
+does), pull Miniflare's egress interceptor image, and attach the container to its
+Durable Object in Miniflare, so `ctx.container`, `enableInternet` and the
+outbound intercepts work against a real local container. That path is not
+offline-first, needs Linux or macOS (devflare refuses Windows, as Wrangler does),
+and is turned off with `DEVFLARE_ENABLE_CONTAINERS=0`. `devflare workspace dev`
+does not run it yet.
+
 ## How deploy auto-provisioning works
 
 When you deploy, Devflare materializes the resources your bindings reference. The

@@ -362,15 +362,19 @@ const rolloutStepPercentageSchema = z.union([
 ])
 
 /**
- * Cloudflare Containers configuration.
+ * A Cloudflare Containers application under the `default` scheduling policy.
  *
- * Devflare authors this in camelCase and compiles to Wrangler's top-level
- * `containers` array. Runtime launch/testing is handled by the local
- * container test shim, not by Miniflare itself.
+ * Wrangler configuration fixes one application-wide `image` and instance
+ * type, and Cloudflare rolls changes out across the application. Omitting
+ * `schedulingPolicy` selects this policy, which is why every entry written
+ * before the `durable_object` policy existed still parses unchanged.
+ * Runtime launch/testing for this policy is the local container test shim
+ * (`devflare/test` `containers`), not Miniflare.
  */
-export const containerConfigSchema = z
+export const defaultPolicyContainerConfigSchema = z
 	.object({
 		className: z.string().min(1),
+		schedulingPolicy: z.literal('default').optional(),
 		image: z.string().min(1),
 		maxInstances: z.number().int().positive().optional(),
 		instanceType: z.string().min(1).optional(),
@@ -381,6 +385,86 @@ export const containerConfigSchema = z
 		rolloutStepPercentage: rolloutStepPercentageSchema.optional()
 	})
 	.strict()
+
+/**
+ * A named image Wrangler builds from a Dockerfile for a Durable
+ * Object-managed container. Compiles to `{ dockerfile, build_context?,
+ * build_vars? }` under `containers[].images.<name>`.
+ */
+export const durableObjectContainerDockerfileImageSchema = z
+	.object({
+		dockerfile: z.string().min(1),
+		buildContext: z.string().min(1).optional(),
+		buildVars: z.record(z.string(), z.string()).optional()
+	})
+	.strict()
+
+/**
+ * A named image that already lives in the account's managed registry,
+ * digest-pinned. Compiles to `{ image }`. Wrangler validates the registry
+ * host and digest form at deploy, so Devflare does not restate that rule.
+ */
+export const durableObjectContainerRegistryImageSchema = z
+	.object({
+		image: z.string().min(1)
+	})
+	.strict()
+
+/** The largest named-image map Wrangler accepts for one application. */
+const MAX_DURABLE_OBJECT_CONTAINER_IMAGES = 100
+
+/** The longest image name Wrangler accepts. */
+const MAX_DURABLE_OBJECT_CONTAINER_IMAGE_NAME_LENGTH = 128
+
+/**
+ * A Cloudflare Containers application under the `durable_object` scheduling
+ * policy (public beta since 2026-09-30).
+ *
+ * The Durable Object picks the image and instance size each time it calls
+ * `ctx.container.start()`, so the Wrangler entry carries only the class, the
+ * application name, and the named images exposed on `ctx.container.images`.
+ * Wrangler rejects application-wide fields (`image`, `instance_type`,
+ * `max_instances`, rollouts) for this policy, and so does this strict schema.
+ * Local runs attach the container to the Durable Object in Miniflare, so
+ * `ctx.container` works in `devflare dev` and `createTestContext()`.
+ */
+export const durableObjectPolicyContainerConfigSchema = z
+	.object({
+		className: z.string().min(1),
+		schedulingPolicy: z.literal('durable_object'),
+		name: z.string().min(1).optional(),
+		images: z
+			.record(
+				z.string().min(1).max(MAX_DURABLE_OBJECT_CONTAINER_IMAGE_NAME_LENGTH),
+				z.union([
+					durableObjectContainerDockerfileImageSchema,
+					durableObjectContainerRegistryImageSchema
+				])
+			)
+			.refine(
+				(images) => {
+					const count = Object.keys(images).length
+					return count > 0 && count <= MAX_DURABLE_OBJECT_CONTAINER_IMAGES
+				},
+				{
+					message: `images must name between 1 and ${MAX_DURABLE_OBJECT_CONTAINER_IMAGES} images when present`
+				}
+			)
+			.optional()
+	})
+	.strict()
+
+/**
+ * Cloudflare Containers configuration.
+ *
+ * Devflare authors this in camelCase and compiles to Wrangler's top-level
+ * `containers` array. Each entry is one application, under either the
+ * `default` scheduling policy or the `durable_object` one.
+ */
+export const containerConfigSchema = z.union([
+	durableObjectPolicyContainerConfigSchema,
+	defaultPolicyContainerConfigSchema
+])
 
 export const containersConfigSchema = z.array(containerConfigSchema).optional()
 
@@ -432,6 +516,10 @@ export const wranglerConfigSchema = z
 
 export type AssetsConfig = z.infer<typeof assetsConfigSchema>
 export type ContainerConfig = z.infer<typeof containerConfigSchema>
+export type DefaultPolicyContainerConfig = z.infer<typeof defaultPolicyContainerConfigSchema>
+export type DurableObjectPolicyContainerConfig = z.infer<
+	typeof durableObjectPolicyContainerConfigSchema
+>
 export type MigrationConfig = z.infer<typeof migrationSchema>
 export type ModuleRuleConfig = z.infer<typeof moduleRuleSchema>
 export type PlacementConfig = z.infer<typeof placementSchema>
@@ -441,3 +529,17 @@ export type ServerConfig = z.infer<typeof serverConfigSchema>
 export type TailConsumerConfig = z.infer<typeof tailConsumerSchema>
 export type StreamingTailConsumerConfig = z.infer<typeof streamingTailConsumerSchema>
 export type WsRouteConfig = z.infer<typeof wsRouteConfigSchema>
+
+/**
+ * Whether a parsed container entry uses the `durable_object` scheduling
+ * policy, so its image is chosen by `ctx.container.start()` rather than
+ * fixed in config.
+ *
+ * @param container - One entry of a parsed config's `containers` array.
+ * @returns `true` for a Durable Object-managed container.
+ */
+export function isDurableObjectPolicyContainer(
+	container: ContainerConfig
+): container is DurableObjectPolicyContainerConfig {
+	return container.schedulingPolicy === 'durable_object'
+}
