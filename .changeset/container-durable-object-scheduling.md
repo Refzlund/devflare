@@ -39,14 +39,16 @@ them, leaving `ctx.container` undefined. `devflare workspace dev` does not run t
 an app that declares one, and `containers.start()` refuses a `durable_object` entry, which only its
 Durable Object can start.
 
-**A worker that is only referenced runs its containers too.** When the config under test or under
-`devflare dev` reaches a worker through a `ref()` service binding, or binds a Durable Object class of
-another worker, that worker's `durable_object` containers are built from its own config and attached
-where devflare hosts its Durable Objects, with the intercept targets its modules export. So a test
+**A worker that is only referenced runs its containers too.** When the config reaches a worker
+through a `ref()` service binding (in `createTestContext()` and in `devflare dev`), or binds a Durable
+Object class of another worker (in `createTestContext()`), that worker's `durable_object` containers
+are built from its own config and attached where devflare hosts its Durable Objects, with the
+intercept targets its modules export. So a test
 can drive a container through the service binding that production uses. A config that references
 such a worker now needs an engine in those runs (or `DEVFLARE_ENABLE_CONTAINERS=0`), even when it
-declares no container itself. `devflare workspace dev` refuses an app that references one, and the
-Vite plugin leaves a referenced worker's containers out, so `ctx.container` is undefined there.
+declares no container itself. `devflare workspace dev` refuses an app that reaches one through a service
+binding, and the Vite plugin leaves a referenced worker's containers out, so `ctx.container` is
+undefined there.
 
 **For TypeScript consumers:** a `containers` entry's type is now a union of the two policies'
 shapes, so code that reads `config.containers[i].image` must first check `schedulingPolicy`.

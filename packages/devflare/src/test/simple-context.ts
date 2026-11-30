@@ -167,13 +167,6 @@ export async function createTestContext(configPath?: string): Promise<void> {
 		)
 	}
 
-	// One engine serves every worker's containers; it is a Miniflare-wide option.
-	const referencedContainerEngine =
-		serviceBindingResolution?.containerEngine ?? doBindingResolution?.containerEngine
-	if (referencedContainerEngine && !mfConfig.containerEngine) {
-		mfConfig.containerEngine = referencedContainerEngine
-	}
-
 	const hasMultiWorkerServices =
 		serviceBindingResolution && serviceBindingResolution.workers.length > 0
 	const hasMultiWorkerDOs = doBindingResolution && doBindingResolution.workers.length > 0

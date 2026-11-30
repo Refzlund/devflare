@@ -77,4 +77,64 @@ describe('applyMultiWorkerConfig', () => {
 			await runtime.dispose()
 		}
 	}, 30_000)
+
+	describe("a referenced worker's container engine", () => {
+		// Not Miniflare's default socket, so a dropped option cannot pass by falling back to it.
+		const referencedEngine = { localDocker: { socketPath: 'unix:///tmp/referenced-engine.sock' } }
+		const ownEngine = { localDocker: { socketPath: 'unix:///tmp/own-engine.sock' } }
+
+		/** The single-worker baseline, with this worker's own engine when given. */
+		function baseline(engine?: typeof ownEngine) {
+			const mfConfig = buildInlineBridgeMfConfig(config)
+			mfConfig.script = 'export default {}'
+			if (engine) mfConfig.containerEngine = engine
+			return mfConfig
+		}
+
+		test('a service-bound worker carries its engine to the top level', () => {
+			const mfConfig = baseline()
+			applyMultiWorkerConfig(
+				mfConfig,
+				config,
+				{ ...serviceBindingResolution, containerEngine: referencedEngine },
+				null,
+				miniflare
+			)
+
+			expect(mfConfig.containerEngine).toEqual(referencedEngine)
+			expect(mfConfig.workers[0].containerEngine).toBeUndefined()
+		})
+
+		test('a cross-worker Durable Object host carries its engine to the top level', () => {
+			const mfConfig = baseline()
+			const doBindingResolution = {
+				workers: [{ name: 'host-worker', modules: true, script: 'export default {}' }],
+				crossWorkerDOBindings: { BUILDER: { className: 'Builder', scriptName: 'host-worker' } },
+				containerEngine: referencedEngine
+			} as unknown as Parameters<typeof applyMultiWorkerConfig>[3]
+			applyMultiWorkerConfig(mfConfig, config, null, doBindingResolution, miniflare)
+
+			expect(mfConfig.containerEngine).toEqual(referencedEngine)
+		})
+
+		test("this worker's own engine is kept over a referenced one", () => {
+			const mfConfig = baseline(ownEngine)
+			applyMultiWorkerConfig(
+				mfConfig,
+				config,
+				{ ...serviceBindingResolution, containerEngine: referencedEngine },
+				null,
+				miniflare
+			)
+
+			expect(mfConfig.containerEngine).toEqual(ownEngine)
+		})
+
+		test('no engine is set when nothing prepared one', () => {
+			const mfConfig = baseline()
+			applyMultiWorkerConfig(mfConfig, config, serviceBindingResolution, null, miniflare)
+
+			expect('containerEngine' in mfConfig).toBe(false)
+		})
+	})
 })

@@ -18,7 +18,6 @@ import {
 	normalizeR2Binding
 } from '../config'
 import type { RefResult, WorkerBinding } from '../config/ref'
-import { containersConfigSchema } from '../config/schema-runtime'
 import {
 	buildAiSearchInstancesConfig,
 	buildAiSearchNamespacesConfig,
@@ -42,46 +41,21 @@ import { transformWorkerEntrypoint } from '../transform/worker-entrypoint'
 import { discoverEntrypointsSync } from '../utils/entrypoint-discovery'
 import { DEFAULT_DO_PATTERN, findFilesSync } from '../utils/glob'
 import {
-	areLocalContainersDisabled,
-	attachDurableObjectContainers,
-	ENABLE_CONTAINERS_ENV,
-	findExportedWorkerEntrypoints,
-	type MiniflareContainerEngineOption,
-	type MiniflareDurableObjectEntry,
-	planLocalDurableObjectContainers,
-	prepareLocalDurableObjectContainers
+	bundleCache,
+	bundleDOClasses,
+	type DurableObjectClassToBundle,
+	getBunRuntime
+} from './durable-object-bundle'
+import type {
+	MiniflareContainerEngineOption,
+	MiniflareDurableObjectEntry
 } from './durable-object-containers'
 import {
 	type ReferencedEnv,
 	resolveReferencedConfig,
 	resolveReferencedConfigDir
 } from './referenced-config'
-
-// -----------------------------------------------------------------------------
-// Bun Runtime Detection
-// -----------------------------------------------------------------------------
-
-function getBunRuntime():
-	| {
-			build: (options: {
-				entrypoints: string[]
-				target: string
-				format: string
-				minify: boolean
-				external?: string[]
-			}) => Promise<{
-				success: boolean
-				logs: string[]
-				outputs: Array<{ text: () => Promise<string> }>
-			}>
-	  }
-	| undefined {
-	const g = globalThis as { Bun?: unknown }
-	if (typeof g.Bun === 'object' && g.Bun !== null) {
-		return g.Bun as ReturnType<typeof getBunRuntime>
-	}
-	return undefined
-}
+import { prepareReferencedContainers, type ReferencedContainerMode } from './referenced-containers'
 
 // Entrypoint discovery imported from shared utils: discoverEntrypointsSync
 
@@ -124,22 +98,8 @@ function discoverDOFilesSync(
 	return classToPath
 }
 
-// -----------------------------------------------------------------------------
-// Bundle Cache
-// -----------------------------------------------------------------------------
-
-/**
- * Cache for bundled worker scripts to avoid re-bundling in repeated test runs.
- * Key: entryPath + entrypoint, Value: bundled script code
- */
-const bundleCache = new Map<string, string>()
-
-/**
- * Clear the bundle cache (useful between test suites)
- */
-export function clearBundleCache(): void {
-	bundleCache.clear()
-}
+export { clearBundleCache } from './durable-object-bundle'
+export type { ReferencedContainerMode } from './referenced-containers'
 
 // -----------------------------------------------------------------------------
 // Types
@@ -327,112 +287,6 @@ export interface ResolveServiceBindingsOptions {
 	 * {@link ReferencedContainerMode}. @default 'ignore'
 	 */
 	containers?: ReferencedContainerMode
-}
-
-/**
- * How a referenced worker's `durable_object` containers are treated.
- *
- * - `attach`: build their images and attach them to the worker that hosts the
- *   Durable Object, so `ctx.container` is real there (createTestContext and
- *   `devflare dev`).
- * - `refuse`: throw when there are any, for a runtime that cannot run them
- *   (workspace dev), so `ctx.container` is never silently undefined.
- * - `ignore`: leave them out. For callers whose result can reach a build
- *   output (the Vite plugin), where starting an engine would be wrong.
- */
-export type ReferencedContainerMode = 'attach' | 'refuse' | 'ignore'
-
-/** A Durable Object class to host, and the module it comes from. */
-interface DurableObjectClassToBundle {
-	bindingName: string
-	className: string
-	scriptPath: string
-}
-
-/** What a referenced worker's Durable Object host needs for its containers. */
-interface ReferencedContainerSetup {
-	/** `WorkerEntrypoint` classes to export beside the classes, for `ctx.exports`. */
-	entrypointExports: Array<{ name: string; scriptPath: string }>
-	/** Attach the prepared containers to the host's namespaces. */
-	attach(
-		durableObjects: Record<string, MiniflareDurableObjectEntry>
-	): Record<string, MiniflareDurableObjectEntry>
-	/** The engine option, when containers were prepared. */
-	containerEngine?: MiniflareContainerEngineOption
-}
-
-/**
- * Prepare a referenced worker's `durable_object` containers by `mode`.
- *
- * Side effects under `attach`: builds or pulls images (see
- * prepareLocalDurableObjectContainers).
- *
- * @param refConfig - The referenced worker's config, parsed or not; only its
- *   `containers` are read.
- * @param refConfigDir - Its directory.
- * @param workerName - Its name, for messages.
- * @param doClasses - The classes its host bundles.
- * @param mode - attach, refuse or ignore.
- * @returns The exports and attachment for the host; a no-op one when there is
- *   nothing to attach.
- * @throws Under `refuse` when it declares any (and they are not turned off),
- *   and under `attach` as prepareLocalDurableObjectContainers does.
- */
-async function prepareReferencedContainers(
-	refConfig: Pick<DevflareConfigInput, 'containers'>,
-	refConfigDir: string,
-	workerName: string,
-	doClasses: DurableObjectClassToBundle[],
-	mode: ReferencedContainerMode
-): Promise<ReferencedContainerSetup> {
-	const none: ReferencedContainerSetup = { entrypointExports: [], attach: (dos) => dos }
-	if (mode === 'ignore') return none
-
-	// A cross-worker Durable Object's referenced config arrives unparsed, so its
-	// containers are validated here, by the same schema the worker's own uses.
-	const containerConfig = { containers: containersConfigSchema.parse(refConfig.containers) }
-
-	if (mode === 'refuse') {
-		const planned = planLocalDurableObjectContainers(containerConfig, refConfigDir)
-		if (planned.length > 0 && !areLocalContainersDisabled(process.env)) {
-			const classNames = planned.map((container) => container.className).join(', ')
-			throw new Error(
-				`Referenced worker "${workerName}" declares durable_object containers (${classNames}), which this runtime does not run. Run it under \`devflare dev\` or createTestContext(), or set ${ENABLE_CONTAINERS_ENV}=0 to start without containers.`
-			)
-		}
-		return none
-	}
-
-	const prepared = await prepareLocalDurableObjectContainers({
-		config: containerConfig,
-		configDir: refConfigDir
-	})
-	if (!prepared) return none
-
-	const entrypointExports: Array<{ name: string; scriptPath: string }> = []
-	const taken = new Set(doClasses.map((doClass) => doClass.className))
-	for (const doClass of doClasses) {
-		if (!prepared.containersByClassName.has(doClass.className)) continue
-		for (const name of findExportedWorkerEntrypoints(readFileSync(doClass.scriptPath, 'utf-8'))) {
-			if (taken.has(name)) continue
-			taken.add(name)
-			entrypointExports.push({ name, scriptPath: doClass.scriptPath })
-		}
-	}
-
-	const bindingClassNames = new Map(
-		doClasses.map((doClass) => [doClass.bindingName, doClass.className])
-	)
-	return {
-		entrypointExports,
-		containerEngine: prepared.containerEngine,
-		attach: (durableObjects) =>
-			attachDurableObjectContainers(
-				durableObjects,
-				bindingClassNames,
-				prepared.containersByClassName
-			)
-	}
 }
 
 interface ReferencedDurableObjectResolution {
@@ -1048,99 +902,5 @@ async function resolveDORefWorker(
 			durableObjects: containers.attach(durableObjects)
 		},
 		...(containers.containerEngine && { containerEngine: containers.containerEngine })
-	}
-}
-
-/**
- * Bundle DO classes with RPC wrappers for Miniflare
- */
-async function bundleDOClasses(
-	doClasses: DurableObjectClassToBundle[],
-	workerName: string,
-	entrypointExports: Array<{ name: string; scriptPath: string }> = []
-): Promise<string | null> {
-	const cacheKey = `do:${[
-		...doClasses.map((d) => `${d.scriptPath}::${d.className}`),
-		...entrypointExports.map((e) => `${e.scriptPath}::${e.name}`)
-	].join('|')}`
-	const cached = bundleCache.get(cacheKey)
-	if (cached) return cached
-
-	const bun = getBunRuntime()
-	if (!bun) {
-		console.warn(
-			`[devflare] Cannot bundle Durable Object worker "${workerName}" — the Bun runtime is required to bundle DO classes, ` +
-				'but this process is not running under Bun. The Durable Object binding will be left unresolved. ' +
-				'Run your tests with `bun test` (or the devflare test runner) to enable cross-worker Durable Objects.'
-		)
-		return null
-	}
-
-	try {
-		const { writeFileSync, mkdirSync, unlinkSync } = await import('fs')
-
-		// Build imports and exports for DO classes
-		// A container-backed class's module also exports the WorkerEntrypoint its
-		// outbound intercepts target through ctx.exports.
-		const exported = [
-			...doClasses.map((d) => ({ name: d.className, scriptPath: d.scriptPath })),
-			...entrypointExports
-		]
-		const imports = exported
-			.map((e) => `import { ${e.name} } from '${e.scriptPath.replace(/\\/g, '/')}'`)
-			.join('\n')
-
-		const exports = exported.map((e) => e.name).join(', ')
-
-		// Build the final script - no wrappers, native RPC via DurableObject base class
-		const entryCode = `
-${imports}
-
-// Re-export DO classes for Miniflare binding
-export { ${exports} }
-
-// Default export with fetch handler
-export default {
-	async fetch(request, env) {
-		return new Response('DO Worker: ${workerName}')
-	}
-}
-`
-
-		// Write and bundle
-		const tempDir = join(dirname(doClasses[0].scriptPath), '.devflare')
-		mkdirSync(tempDir, { recursive: true })
-		const entryPath = join(tempDir, `__do_entry_${workerName}.ts`)
-		writeFileSync(entryPath, entryCode)
-
-		try {
-			const result = await bun.build({
-				entrypoints: [entryPath],
-				target: 'browser',
-				format: 'esm',
-				minify: false,
-				external: ['cloudflare:workers', 'cloudflare:*']
-			})
-
-			if (!result.success) {
-				console.warn(
-					`[devflare] Failed to bundle DO worker "${workerName}": ${result.logs.join('\n')}`
-				)
-				return null
-			}
-
-			const bundledCode = await result.outputs[0].text()
-			bundleCache.set(cacheKey, bundledCode)
-			return bundledCode
-		} finally {
-			try {
-				unlinkSync(entryPath)
-			} catch {
-				/* ignore */
-			}
-		}
-	} catch (error) {
-		console.warn(`[devflare] Error bundling DO worker "${workerName}":`, error)
-		return null
 	}
 }

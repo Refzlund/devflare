@@ -37,6 +37,10 @@ type AuxiliaryWorker = ServiceBindingResolution['workers'][number]
  * @param doBindingResolution - workers and primary bindings for cross-worker DOs
  * @param runtime - the loaded `miniflare` module, whose schema names the
  *   Miniflare-wide options that stay at the top level
+ *
+ * A referenced worker's attached containers need the engine its resolution
+ * prepared; `containerEngine` is Miniflare-wide, so it lands at the top level
+ * unless this worker's own containers already set one.
  */
 export function applyMultiWorkerConfig(
 	mfConfig: any,
@@ -48,6 +52,11 @@ export function applyMultiWorkerConfig(
 	const { __devflareLocalSecretWorkers, __devflareLocalBindingWorkers, ...singleWorkerOptions } =
 		mfConfig
 	const { shared, worker } = splitSharedOptions(runtime, singleWorkerOptions)
+	const referencedContainerEngine =
+		serviceBindingResolution?.containerEngine ?? doBindingResolution?.containerEngine
+	if (referencedContainerEngine && shared.containerEngine === undefined) {
+		shared.containerEngine = referencedContainerEngine
+	}
 	const { durableObjects, serviceBindings, ...workerOptions } = worker
 
 	const primaryDurableObjects = {

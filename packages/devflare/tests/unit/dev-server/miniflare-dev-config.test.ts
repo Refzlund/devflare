@@ -280,5 +280,39 @@ describe('buildMiniflareDevConfig', () => {
 				)
 			).toThrow('No Durable Object in files.durableObjects defines that class')
 		})
+
+		// A worker with no container of its own that references one: the engine
+		// comes from the service-binding resolution. Not Miniflare's default
+		// socket, so a dropped option cannot pass by falling back to it.
+		const referencedEngine = { localDocker: { socketPath: 'unix:///tmp/referenced-engine.sock' } }
+		const referencedBuilder = {
+			primaryServiceBindings: { BUILDER_SERVICE: { name: 'container-builder' } },
+			workers: [{ name: 'container-builder', modules: true, script: 'export default {}' }],
+			containerEngine: referencedEngine
+		}
+
+		test("sets a referenced worker's engine when this worker prepared none", () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({
+					config: { name: 'site-worker' },
+					serviceBindingResolution: referencedBuilder
+				})
+			)
+
+			expect(mfConfig.containerEngine).toEqual(referencedEngine)
+		})
+
+		test("keeps this worker's own engine over a referenced worker's", () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({
+					config: { name: 'site-worker' },
+					doResult,
+					localContainers,
+					serviceBindingResolution: referencedBuilder
+				})
+			)
+
+			expect(mfConfig.containerEngine).toEqual(localContainers.containerEngine)
+		})
 	})
 })
