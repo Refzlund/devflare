@@ -640,7 +640,10 @@ async function fetchWithStartupRetries(
 
 	while (Date.now() < deadline) {
 		try {
-			return await fetchImpl(request.clone())
+			// Under @cloudflare/workers-types (a docs or app check reaching this
+			// file), `clone()` is typed with the class's own generic parameters,
+			// which `fetch` does not accept; the clone is the same Request.
+			return await fetchImpl(request.clone() as Request)
 		} catch (error) {
 			if (!isTransientContainerFetchError(error)) {
 				throw error
