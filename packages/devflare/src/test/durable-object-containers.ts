@@ -122,8 +122,8 @@ export interface PreparedLocalDurableObjectContainers {
 
 /** Options for {@link prepareLocalDurableObjectContainers}. */
 export interface PrepareLocalDurableObjectContainersOptions {
-	/** The resolved devflare config. */
-	config: DevflareConfig
+	/** The resolved devflare config; only its `containers` are read. */
+	config: Pick<DevflareConfig, 'containers'>
 	/** The directory the config's paths are relative to. */
 	configDir: string
 	/** Process environment to read the opt-out and engine overrides from. */
@@ -148,7 +148,7 @@ export interface PrepareLocalDurableObjectContainersOptions {
  * @throws When two entries attach a container to the same class.
  */
 export function planLocalDurableObjectContainers(
-	config: DevflareConfig,
+	config: Pick<DevflareConfig, 'containers'>,
 	configDir: string
 ): LocalDurableObjectContainer[] {
 	const containers = (config.containers ?? []).filter(isDurableObjectPolicyContainer)
@@ -545,7 +545,7 @@ export function attachDurableObjectContainers(
 	)
 	if (unattached.length > 0) {
 		throw new Error(
-			`durable_object containers name ${unattached.map((name) => `"${name}"`).join(', ')}, but no Durable Object binding in this worker serves that class. Add a bindings.durableObjects entry for that class to this config. A container on a Durable Object that another worker defines is not run locally.`
+			`durable_object containers name ${unattached.map((name) => `"${name}"`).join(', ')}, but no Durable Object binding in this worker serves that class. Add a bindings.durableObjects entry for that class to this config: a container is declared by the worker that defines its Durable Object class.`
 		)
 	}
 
@@ -567,4 +567,16 @@ export function getDurableObjectBindingClassNames(config: DevflareConfig): Map<s
 		classNames.set(bindingName, normalized.className)
 	}
 	return classNames
+}
+
+/**
+ * Find the `WorkerEntrypoint` classes a module exports, the targets a
+ * container's outbound intercepts reach through `ctx.exports`.
+ *
+ * @param code - Module source.
+ * @returns The exported class names, in source order.
+ */
+export function findExportedWorkerEntrypoints(code: string): string[] {
+	const entrypointPattern = /export\s+class\s+(\w+)\s+extends\s+WorkerEntrypoint\b/g
+	return [...code.matchAll(entrypointPattern)].map((match) => match[1])
 }

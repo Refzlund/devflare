@@ -402,10 +402,13 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 	if (localContainers) {
 		assertEveryContainerHasAWorker(localContainers, doResult)
 	}
+	// One engine serves this worker's containers and its referenced workers'.
+	const containerEngine =
+		localContainers?.containerEngine ?? serviceBindingResolution?.containerEngine
 
 	return {
 		...sharedOptions,
-		...(localContainers && { containerEngine: localContainers.containerEngine }),
+		...(containerEngine && { containerEngine }),
 		workers: [
 			gatewayWorker,
 			...workers,

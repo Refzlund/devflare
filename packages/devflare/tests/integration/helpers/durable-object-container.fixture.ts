@@ -8,6 +8,7 @@
 // =============================================================================
 
 import { mkdir, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
 import { join } from 'pathe'
 import { getContainerSkipReason } from '../../../src/test'
 
@@ -207,4 +208,74 @@ export interface ProbeResult {
 	body?: string
 	/** Why nothing came back. */
 	error?: string
+}
+
+/** The referenced builder worker's name. */
+export const REFERENCED_BUILDER_NAME = 'container-builder'
+
+/** The named entrypoint a service binding to the referenced builder targets. */
+export const REFERENCED_BUILDER_ENTRYPOINT = 'BuilderEntrypoint'
+
+/**
+ * The referenced builder's RPC surface: it forwards to its own
+ * container-backed Durable Object, the way the plan's server builder does.
+ */
+const referencedBuilderEntrypointSource = String.raw`
+import { WorkerEntrypoint } from 'cloudflare:workers'
+
+export class BuilderEntrypoint extends WorkerEntrypoint {
+	images() {
+		return this.env.BUILDER.getByName('images').images()
+	}
+
+	probe(mode, urls) {
+		return this.env.BUILDER.getByName(mode).probe(mode, urls)
+	}
+}
+`
+
+/**
+ * Write a builder worker that the test's own config only references: its
+ * config, its named entrypoint, its container-backed Durable Object and its
+ * image, under `<projectDir>/builder`.
+ *
+ * @param projectDir - The referencing project.
+ * @returns The builder's directory, which its image tags are derived from.
+ */
+export async function writeReferencedBuilder(projectDir: string): Promise<string> {
+	const builderDir = join(projectDir, 'builder')
+	await mkdir(join(builderDir, 'src'), { recursive: true })
+	await writeFile(
+		join(builderDir, 'devflare.config.ts'),
+		`export default ${JSON.stringify(
+			{
+				name: REFERENCED_BUILDER_NAME,
+				compatibilityDate: '2026-09-29',
+				files: { fetch: false, entrypoints: 'src/ep.*.ts', durableObjects: 'src/do.*.ts' },
+				bindings: { durableObjects: { BUILDER: 'Builder' } },
+				...builderContainerConfig
+			},
+			null,
+			'\t'
+		)}\n`
+	)
+	await writeFile(join(builderDir, 'src', 'ep.builder.ts'), referencedBuilderEntrypointSource)
+	await writeFile(join(builderDir, 'src', 'do.builder.ts'), durableObjectModuleSource())
+	await writeContainerImage(builderDir)
+	return builderDir
+}
+
+/**
+ * The lines a referencing config starts with: devflare's `ref()`, imported
+ * from source, and a `builder` ref to the config writeReferencedBuilder wrote.
+ *
+ * @returns Source declaring `builder`, for `builder.worker(...)` or `builder.BUILDER`.
+ */
+export function referencedBuilderPrelude(): string {
+	const refModule = pathToFileURL(join(import.meta.dirname, '../../../src/config/ref.ts')).href
+	return [
+		`import { ref } from '${refModule}'`,
+		"const builder = ref(() => import('./builder/devflare.config.ts'))",
+		''
+	].join('\n')
 }

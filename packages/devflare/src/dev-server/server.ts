@@ -14,7 +14,7 @@ import { resolveDevConfig } from '../config/dev-config'
 import { EnvVarResolutionError, getDevflareDotenvPaths } from '../config/env-vars'
 import { loadConfig } from '../config/loader'
 import { prepareLocalDurableObjectContainers } from '../test/durable-object-containers'
-import { resolveServiceBindings } from '../test/resolve-service-bindings'
+import { resolveServiceBindingsFor } from '../test/resolve-service-bindings'
 import { generatedDir } from '../utils/generated-dir'
 import { toMiniflareOptions } from '../utils/miniflare-options'
 import { prepareComposedWorkerEntrypoint } from '../worker-entry/composed-worker'
@@ -433,7 +433,10 @@ export function createDevServer(options: DevServerOptions): DevServer {
 		})
 		const configDir = state.resolvedWorkerConfigPath ? dirname(state.resolvedWorkerConfigPath) : cwd
 		state.serviceBindingResolution = state.config.bindings?.services
-			? await resolveServiceBindings(state.config, configDir)
+			? await resolveServiceBindingsFor(state.config, configDir, {
+					referencedEnv: 'local',
+					containers: 'attach'
+				})
 			: null
 		state.localContainers = await prepareLocalDurableObjectContainers({
 			config: state.config,

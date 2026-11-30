@@ -32,7 +32,7 @@ import {
 	ENABLE_CONTAINERS_ENV,
 	planLocalDurableObjectContainers
 } from '../../test/durable-object-containers'
-import { resolveServiceBindings } from '../../test/resolve-service-bindings'
+import { resolveServiceBindingsFor } from '../../test/resolve-service-bindings'
 import { generatedDir } from '../../utils/generated-dir'
 import { prepareComposedWorkerEntrypoint } from '../../worker-entry/composed-worker'
 import { discoverRoutes } from '../../worker-entry/routes'
@@ -147,7 +147,10 @@ export async function prepareWorkspaceApp(
 	// Refused before anything starts (shim, bundler), since it reads only the config.
 	assertNoLocalDurableObjectContainers(appName, config, appCwd)
 	const serviceBindingResolution = config.bindings?.services
-		? await resolveServiceBindings(config, appCwd)
+		? await resolveServiceBindingsFor(config, appCwd, {
+				referencedEnv: 'local',
+				containers: 'refuse'
+			})
 		: null
 
 	// --- Vite integration (may downgrade to worker-only if no vite config) ----

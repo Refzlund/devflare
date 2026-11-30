@@ -27,7 +27,8 @@ import {
 	hasCrossWorkerDOs,
 	hasServiceBindings,
 	resolveDOBindings,
-	resolveServiceBindings
+	type resolveServiceBindings,
+	resolveServiceBindingsFor
 } from './resolve-service-bindings'
 import { buildRemoteAndStaticBindings } from './simple-context-bindings'
 import { buildDurableObjectGateway } from './simple-context-durable-objects'
@@ -114,10 +115,15 @@ export async function createTestContext(configPath?: string): Promise<void> {
 	let doBindingResolution: Awaited<ReturnType<typeof resolveDOBindings>> | null = null
 
 	if (needsMultiWorkerForServices) {
-		serviceBindingResolution = await resolveServiceBindings(config, configDir)
+		// Referenced workers' durable_object containers run too, so a test that
+		// reaches a container through a service binding gets a real one.
+		serviceBindingResolution = await resolveServiceBindingsFor(config, configDir, {
+			referencedEnv: 'local',
+			containers: 'attach'
+		})
 	}
 	if (needsMultiWorkerForDOs) {
-		doBindingResolution = await resolveDOBindings(config, configDir)
+		doBindingResolution = await resolveDOBindings(config, configDir, { containers: 'attach' })
 	}
 
 	const mfConfig: any = buildInlineBridgeMfConfig(config, { cwd: configDir })
@@ -159,6 +165,13 @@ export async function createTestContext(configPath?: string): Promise<void> {
 			getDurableObjectBindingClassNames(config),
 			localContainers.containersByClassName
 		)
+	}
+
+	// One engine serves every worker's containers; it is a Miniflare-wide option.
+	const referencedContainerEngine =
+		serviceBindingResolution?.containerEngine ?? doBindingResolution?.containerEngine
+	if (referencedContainerEngine && !mfConfig.containerEngine) {
+		mfConfig.containerEngine = referencedContainerEngine
 	}
 
 	const hasMultiWorkerServices =

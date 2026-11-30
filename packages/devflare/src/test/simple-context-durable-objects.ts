@@ -9,6 +9,7 @@ import {
 	readCachedDurableObjectBundle,
 	writeCachedDurableObjectBundle
 } from './durable-object-bundle-cache'
+import { findExportedWorkerEntrypoints } from './durable-object-containers'
 import { buildGatewayScript } from './simple-context-gateway-script'
 import { getBunRuntime } from './simple-context-paths'
 
@@ -33,18 +34,6 @@ function classSupportsNativeDurableObjectRpc(code: string, className: string): b
 		`export\\s+class\\s+${className}\\s+extends\\s+DurableObject\\b`
 	)
 	return nativeRpcPattern.test(code)
-}
-
-/**
- * Find the `WorkerEntrypoint` classes a module exports, the targets a
- * container's outbound intercepts reach through `ctx.exports`.
- *
- * @param code - Module source.
- * @returns The exported class names, in source order.
- */
-function findExportedWorkerEntrypoints(code: string): string[] {
-	const entrypointPattern = /export\s+class\s+(\w+)\s+extends\s+WorkerEntrypoint\b/g
-	return [...code.matchAll(entrypointPattern)].map((match) => match[1])
 }
 
 /** A class the gateway re-exports from a Durable Object module. */

@@ -289,8 +289,11 @@ does), pull Miniflare's egress interceptor image, and attach the container to it
 Durable Object in Miniflare, so `ctx.container`, `enableInternet` and the
 outbound intercepts work against a real local container. That path is not
 offline-first, needs Linux or macOS (devflare refuses Windows, as Wrangler does),
-and is turned off with `DEVFLARE_ENABLE_CONTAINERS=0`. `devflare workspace dev`
-does not run it yet.
+and is turned off with `DEVFLARE_ENABLE_CONTAINERS=0`. A worker reached through a
+`ref()` service binding or a cross-worker Durable Object binding runs its
+containers the same way in those two runtimes. `devflare workspace dev` does not
+run them yet and refuses an app that declares or references one; the Vite plugin
+leaves a referenced worker's containers out.
 
 ## How deploy auto-provisioning works
 

@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
 import {
 	type DevflareConfig,
+	type DevflareConfigInput,
 	type DOBindingRef,
 	type DurableObjectBinding,
 	getLocalD1DatabaseIdentifier,
@@ -17,6 +18,7 @@ import {
 	normalizeR2Binding
 } from '../config'
 import type { RefResult, WorkerBinding } from '../config/ref'
+import { containersConfigSchema } from '../config/schema-runtime'
 import {
 	buildAiSearchInstancesConfig,
 	buildAiSearchNamespacesConfig,
@@ -39,6 +41,16 @@ import { findDurableObjectClasses } from '../transform/durable-object'
 import { transformWorkerEntrypoint } from '../transform/worker-entrypoint'
 import { discoverEntrypointsSync } from '../utils/entrypoint-discovery'
 import { DEFAULT_DO_PATTERN, findFilesSync } from '../utils/glob'
+import {
+	areLocalContainersDisabled,
+	attachDurableObjectContainers,
+	ENABLE_CONTAINERS_ENV,
+	findExportedWorkerEntrypoints,
+	type MiniflareContainerEngineOption,
+	type MiniflareDurableObjectEntry,
+	planLocalDurableObjectContainers,
+	prepareLocalDurableObjectContainers
+} from './durable-object-containers'
 import {
 	type ReferencedEnv,
 	resolveReferencedConfig,
@@ -155,7 +167,7 @@ export interface ResolvedWorker {
 	/** Service bindings to other workers */
 	serviceBindings?: Record<string, { name: string; entrypoint?: string }>
 	/** Durable Object bindings for classes hosted by this worker or another script */
-	durableObjects?: Record<string, string | { className: string; scriptName: string }>
+	durableObjects?: Record<string, MiniflareDurableObjectEntry>
 	ratelimits?: Record<string, { namespace_id: string; simple: { limit: number; period: 10 | 60 } }>
 	versionMetadata?: string
 	workerLoaders?: Record<string, Record<string, never>>
@@ -195,6 +207,11 @@ export interface ServiceBindingResolution {
 	workers: ResolvedWorker[]
 	/** Service bindings for the primary worker */
 	primaryServiceBindings: Record<string, { name: string; entrypoint?: string }>
+	/**
+	 * Miniflare's shared `containerEngine`, when a referenced worker's Durable
+	 * Objects carry `durable_object` containers that were attached.
+	 */
+	containerEngine?: MiniflareContainerEngineOption
 }
 
 function findDefaultServiceWorkerEntrypoint(refConfigDir: string): string | null {
@@ -305,18 +322,132 @@ export interface ResolveServiceBindingsOptions {
 	 * reach a build output must name a mode, and only one that cannot may say `'local'`.
 	 */
 	referencedEnv: ReferencedEnv
+	/**
+	 * What to do with a referenced worker's `durable_object` containers; see
+	 * {@link ReferencedContainerMode}. @default 'ignore'
+	 */
+	containers?: ReferencedContainerMode
+}
+
+/**
+ * How a referenced worker's `durable_object` containers are treated.
+ *
+ * - `attach`: build their images and attach them to the worker that hosts the
+ *   Durable Object, so `ctx.container` is real there (createTestContext and
+ *   `devflare dev`).
+ * - `refuse`: throw when there are any, for a runtime that cannot run them
+ *   (workspace dev), so `ctx.container` is never silently undefined.
+ * - `ignore`: leave them out. For callers whose result can reach a build
+ *   output (the Vite plugin), where starting an engine would be wrong.
+ */
+export type ReferencedContainerMode = 'attach' | 'refuse' | 'ignore'
+
+/** A Durable Object class to host, and the module it comes from. */
+interface DurableObjectClassToBundle {
+	bindingName: string
+	className: string
+	scriptPath: string
+}
+
+/** What a referenced worker's Durable Object host needs for its containers. */
+interface ReferencedContainerSetup {
+	/** `WorkerEntrypoint` classes to export beside the classes, for `ctx.exports`. */
+	entrypointExports: Array<{ name: string; scriptPath: string }>
+	/** Attach the prepared containers to the host's namespaces. */
+	attach(
+		durableObjects: Record<string, MiniflareDurableObjectEntry>
+	): Record<string, MiniflareDurableObjectEntry>
+	/** The engine option, when containers were prepared. */
+	containerEngine?: MiniflareContainerEngineOption
+}
+
+/**
+ * Prepare a referenced worker's `durable_object` containers by `mode`.
+ *
+ * Side effects under `attach`: builds or pulls images (see
+ * prepareLocalDurableObjectContainers).
+ *
+ * @param refConfig - The referenced worker's config, parsed or not; only its
+ *   `containers` are read.
+ * @param refConfigDir - Its directory.
+ * @param workerName - Its name, for messages.
+ * @param doClasses - The classes its host bundles.
+ * @param mode - attach, refuse or ignore.
+ * @returns The exports and attachment for the host; a no-op one when there is
+ *   nothing to attach.
+ * @throws Under `refuse` when it declares any (and they are not turned off),
+ *   and under `attach` as prepareLocalDurableObjectContainers does.
+ */
+async function prepareReferencedContainers(
+	refConfig: Pick<DevflareConfigInput, 'containers'>,
+	refConfigDir: string,
+	workerName: string,
+	doClasses: DurableObjectClassToBundle[],
+	mode: ReferencedContainerMode
+): Promise<ReferencedContainerSetup> {
+	const none: ReferencedContainerSetup = { entrypointExports: [], attach: (dos) => dos }
+	if (mode === 'ignore') return none
+
+	// A cross-worker Durable Object's referenced config arrives unparsed, so its
+	// containers are validated here, by the same schema the worker's own uses.
+	const containerConfig = { containers: containersConfigSchema.parse(refConfig.containers) }
+
+	if (mode === 'refuse') {
+		const planned = planLocalDurableObjectContainers(containerConfig, refConfigDir)
+		if (planned.length > 0 && !areLocalContainersDisabled(process.env)) {
+			const classNames = planned.map((container) => container.className).join(', ')
+			throw new Error(
+				`Referenced worker "${workerName}" declares durable_object containers (${classNames}), which this runtime does not run. Run it under \`devflare dev\` or createTestContext(), or set ${ENABLE_CONTAINERS_ENV}=0 to start without containers.`
+			)
+		}
+		return none
+	}
+
+	const prepared = await prepareLocalDurableObjectContainers({
+		config: containerConfig,
+		configDir: refConfigDir
+	})
+	if (!prepared) return none
+
+	const entrypointExports: Array<{ name: string; scriptPath: string }> = []
+	const taken = new Set(doClasses.map((doClass) => doClass.className))
+	for (const doClass of doClasses) {
+		if (!prepared.containersByClassName.has(doClass.className)) continue
+		for (const name of findExportedWorkerEntrypoints(readFileSync(doClass.scriptPath, 'utf-8'))) {
+			if (taken.has(name)) continue
+			taken.add(name)
+			entrypointExports.push({ name, scriptPath: doClass.scriptPath })
+		}
+	}
+
+	const bindingClassNames = new Map(
+		doClasses.map((doClass) => [doClass.bindingName, doClass.className])
+	)
+	return {
+		entrypointExports,
+		containerEngine: prepared.containerEngine,
+		attach: (durableObjects) =>
+			attachDurableObjectContainers(
+				durableObjects,
+				bindingClassNames,
+				prepared.containersByClassName
+			)
+	}
 }
 
 interface ReferencedDurableObjectResolution {
 	workers: ResolvedWorker[]
 	bindings: Record<string, { className: string; scriptName: string }>
+	/** Set when the host's Durable Objects carry attached containers. */
+	containerEngine?: MiniflareContainerEngineOption
 }
 
 async function resolveReferencedLocalDurableObjects(
 	config: DevflareConfig,
 	configDir: string,
 	workerName: string,
-	serviceBindings: Record<string, { name: string; entrypoint?: string }> = {}
+	serviceBindings: Record<string, { name: string; entrypoint?: string }> = {},
+	containerMode: ReferencedContainerMode = 'ignore'
 ): Promise<ReferencedDurableObjectResolution> {
 	const doPattern = config.files?.durableObjects
 	const dosConfig = config.bindings?.durableObjects
@@ -326,7 +457,7 @@ async function resolveReferencedLocalDurableObjects(
 	}
 
 	const discoveredDOs = discoverDOFilesSync(configDir, doPattern)
-	const doClasses: Array<{ bindingName: string; className: string; scriptPath: string }> = []
+	const doClasses: DurableObjectClassToBundle[] = []
 
 	for (const [bindingName, rawDoConfig] of Object.entries(dosConfig)) {
 		const doConfig = normalizeDOBinding(rawDoConfig as DurableObjectBinding)
@@ -350,13 +481,20 @@ async function resolveReferencedLocalDurableObjects(
 	}
 
 	const doWorkerName = `${workerName}-durable-objects`
-	const script = await bundleDOClasses(doClasses, doWorkerName)
+	const containers = await prepareReferencedContainers(
+		config,
+		configDir,
+		workerName,
+		doClasses,
+		containerMode
+	)
+	const script = await bundleDOClasses(doClasses, doWorkerName, containers.entrypointExports)
 	if (!script) {
 		return { workers: [], bindings: {} }
 	}
 
-	const durableObjects = Object.fromEntries(
-		doClasses.map((do_) => [do_.bindingName, do_.className])
+	const durableObjects = containers.attach(
+		Object.fromEntries(doClasses.map((do_) => [do_.bindingName, do_.className]))
 	)
 	const runtimeConfig = buildReferencedWorkerRuntimeConfig(config)
 	const doRuntimeConfig = { ...runtimeConfig }
@@ -380,6 +518,7 @@ async function resolveReferencedLocalDurableObjects(
 				durableObjects
 			}
 		],
+		...(containers.containerEngine && { containerEngine: containers.containerEngine }),
 		bindings: Object.fromEntries(
 			doClasses.map((do_) => [
 				do_.bindingName,
@@ -442,6 +581,7 @@ export async function resolveServiceBindingsFor(
 	// Track resolved workers by name to avoid duplicates
 	const workersByName = new Map<string, ResolvedWorker>()
 	const primaryServiceBindings: Record<string, { name: string; entrypoint?: string }> = {}
+	let containerEngine: MiniflareContainerEngineOption | undefined
 
 	for (const [bindingName, binding] of Object.entries(services)) {
 		const workerBinding = binding as WorkerBinding
@@ -488,13 +628,16 @@ export async function resolveServiceBindingsFor(
 								workersByName.set(nestedWorker.name, nestedWorker)
 							}
 						}
+						containerEngine ??= nested.containerEngine
 
 						const localDOs = await resolveReferencedLocalDurableObjects(
 							refConfig,
 							refConfigDir,
 							workerName,
-							nested.primaryServiceBindings
+							nested.primaryServiceBindings,
+							options.containers
 						)
+						containerEngine ??= localDOs.containerEngine
 						worker.durableObjects = {
 							...(worker.durableObjects ?? {}),
 							...localDOs.bindings
@@ -525,7 +668,8 @@ export async function resolveServiceBindingsFor(
 
 	return {
 		workers: [...workersByName.values()],
-		primaryServiceBindings
+		primaryServiceBindings,
+		...(containerEngine && { containerEngine })
 	}
 }
 
@@ -723,6 +867,14 @@ export interface DOBindingResolution {
 	workers: ResolvedWorker[]
 	/** DO bindings for the primary worker (pointing to cross-worker DO hosting workers) */
 	crossWorkerDOBindings: Record<string, { className: string; scriptName: string }>
+	/** Set when a hosting worker's Durable Objects carry attached containers. */
+	containerEngine?: MiniflareContainerEngineOption
+}
+
+/** Options for {@link resolveDOBindings}. */
+export interface ResolveDOBindingsOptions {
+	/** What to do with the referenced workers' `durable_object` containers. @default 'ignore' */
+	containers?: ReferencedContainerMode
 }
 
 /**
@@ -744,7 +896,8 @@ export function hasCrossWorkerDOs(config: DevflareConfig): boolean {
  */
 export async function resolveDOBindings(
 	config: DevflareConfig,
-	configDir: string
+	configDir: string,
+	options: ResolveDOBindingsOptions = {}
 ): Promise<DOBindingResolution> {
 	const dos = config.bindings?.durableObjects
 	if (!dos) {
@@ -753,6 +906,7 @@ export async function resolveDOBindings(
 
 	const workersByName = new Map<string, ResolvedWorker>()
 	const crossWorkerDOBindings: Record<string, { className: string; scriptName: string }> = {}
+	let containerEngine: MiniflareContainerEngineOption | undefined
 
 	for (const [bindingName, rawDoConfig] of Object.entries(dos)) {
 		// Check for __ref first (before normalizing) to detect cross-worker DOs
@@ -776,9 +930,10 @@ export async function resolveDOBindings(
 
 		// Bundle the worker if not already done
 		if (!workersByName.has(workerName)) {
-			const worker = await resolveDORefWorker(ref, configDir)
-			if (worker) {
-				workersByName.set(workerName, worker)
+			const resolved = await resolveDORefWorker(ref, configDir, options.containers ?? 'ignore')
+			if (resolved) {
+				workersByName.set(workerName, resolved.worker)
+				containerEngine ??= resolved.containerEngine
 			}
 		}
 
@@ -791,7 +946,8 @@ export async function resolveDOBindings(
 
 	return {
 		workers: [...workersByName.values()],
-		crossWorkerDOBindings
+		crossWorkerDOBindings,
+		...(containerEngine && { containerEngine })
 	}
 }
 
@@ -801,8 +957,9 @@ export async function resolveDOBindings(
  */
 async function resolveDORefWorker(
 	ref: RefResult,
-	parentConfigDir: string
-): Promise<ResolvedWorker | null> {
+	parentConfigDir: string,
+	containerMode: ReferencedContainerMode
+): Promise<{ worker: ResolvedWorker; containerEngine?: MiniflareContainerEngineOption } | null> {
 	const config = ref.config
 	if (!config) return null
 
@@ -825,7 +982,7 @@ async function resolveDORefWorker(
 	const discoveredDOs = discoverDOFilesSync(refConfigDir)
 
 	// Collect DO classes to bundle
-	const doClasses: Array<{ bindingName: string; className: string; scriptPath: string }> = []
+	const doClasses: DurableObjectClassToBundle[] = []
 
 	for (const [bindingName, rawDoConfig] of Object.entries(dosConfig)) {
 		const doConfig = normalizeDOBinding(rawDoConfig as DurableObjectBinding)
@@ -864,8 +1021,16 @@ async function resolveDORefWorker(
 		return null
 	}
 
+	const containers = await prepareReferencedContainers(
+		config,
+		refConfigDir,
+		ref.name,
+		doClasses,
+		containerMode
+	)
+
 	// Bundle DO classes (native RPC, no wrappers needed)
-	const script = await bundleDOClasses(doClasses, ref.name)
+	const script = await bundleDOClasses(doClasses, ref.name, containers.entrypointExports)
 	if (!script) return null
 
 	// Build DO bindings for Miniflare - use original class names (native RPC)
@@ -875,11 +1040,14 @@ async function resolveDORefWorker(
 	}
 
 	return {
-		name: ref.name,
-		script,
-		modules: true,
-		compatibilityDate: config.compatibilityDate ?? '2025-01-01',
-		durableObjects
+		worker: {
+			name: ref.name,
+			script,
+			modules: true,
+			compatibilityDate: config.compatibilityDate ?? '2025-01-01',
+			durableObjects: containers.attach(durableObjects)
+		},
+		...(containers.containerEngine && { containerEngine: containers.containerEngine })
 	}
 }
 
@@ -887,10 +1055,14 @@ async function resolveDORefWorker(
  * Bundle DO classes with RPC wrappers for Miniflare
  */
 async function bundleDOClasses(
-	doClasses: Array<{ bindingName: string; className: string; scriptPath: string }>,
-	workerName: string
+	doClasses: DurableObjectClassToBundle[],
+	workerName: string,
+	entrypointExports: Array<{ name: string; scriptPath: string }> = []
 ): Promise<string | null> {
-	const cacheKey = `do:${doClasses.map((d) => `${d.scriptPath}::${d.className}`).join('|')}`
+	const cacheKey = `do:${[
+		...doClasses.map((d) => `${d.scriptPath}::${d.className}`),
+		...entrypointExports.map((e) => `${e.scriptPath}::${e.name}`)
+	].join('|')}`
 	const cached = bundleCache.get(cacheKey)
 	if (cached) return cached
 
@@ -908,11 +1080,17 @@ async function bundleDOClasses(
 		const { writeFileSync, mkdirSync, unlinkSync } = await import('fs')
 
 		// Build imports and exports for DO classes
-		const imports = doClasses
-			.map((d) => `import { ${d.className} } from '${d.scriptPath.replace(/\\/g, '/')}'`)
+		// A container-backed class's module also exports the WorkerEntrypoint its
+		// outbound intercepts target through ctx.exports.
+		const exported = [
+			...doClasses.map((d) => ({ name: d.className, scriptPath: d.scriptPath })),
+			...entrypointExports
+		]
+		const imports = exported
+			.map((e) => `import { ${e.name} } from '${e.scriptPath.replace(/\\/g, '/')}'`)
 			.join('\n')
 
-		const exports = doClasses.map((d) => d.className).join(', ')
+		const exports = exported.map((e) => e.name).join(', ')
 
 		// Build the final script - no wrappers, native RPC via DurableObject base class
 		const entryCode = `

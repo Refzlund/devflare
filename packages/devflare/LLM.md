@@ -16002,7 +16002,8 @@ Set `schedulingPolicy: 'durable_object'` and list the images the object may star
 - HTTPS interception needs the container to trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`.
 - Local runs need Linux or macOS: workerd cannot reach a Windows named pipe, so on Windows devflare refuses and points at WSL, as Wrangler does. Set `DEVFLARE_ENABLE_CONTAINERS=0` to start without containers; `ctx.container` is then undefined. Devflare uses `WRANGLER_DOCKER_HOST` or `DOCKER_HOST` when set, then the engine's own socket.
 - `devflare workspace dev` does not run durable_object containers yet and refuses an app that declares one; run `devflare dev` in that app. The `containers.start()` helper starts only `default`-policy containers.
-- Only the worker under test or under `devflare dev` runs its containers. A container declared by a worker this one only references (through a service binding or a cross-worker Durable Object) does not run locally, so its `ctx.container` is undefined there.
+- A worker this one only references runs its containers too, in `createTestContext()` and `devflare dev`: through a service binding to it, or a cross-worker Durable Object binding to its class, devflare builds its images from its own config and attaches them where it hosts that Durable Object. So once a worker references one with a container, those runs need an engine (and on Windows, WSL or `DEVFLARE_ENABLE_CONTAINERS=0`) even when its own config declares none.
+- The Vite plugin (`vite dev` of a SvelteKit app) does not attach a referenced worker's containers, so `ctx.container` is undefined in it there; test that path with `createTestContext()` or run the referenced worker under `devflare dev`.
 - Images are rebuilt each time the config loads; a change inside the container needs a restart.
 
 ##### Example — Declare a Durable Object-managed container

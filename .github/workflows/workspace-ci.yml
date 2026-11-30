@@ -134,3 +134,21 @@ jobs:
         shell: bash
         working-directory: packages/devflare
         run: bun test tests/integration/dev-server/durable-object-container-dev.test.ts --max-concurrency=1
+
+      # A worker the test only references runs its containers too: through a service
+      # binding, through a cross-worker Durable Object binding, and under devflare dev.
+      # One process each, since a test context is process-wide.
+      - name: Run the referenced worker's container through a service binding
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/referenced-durable-object-container.test.ts --max-concurrency=1
+
+      - name: Run the referenced worker's container through a cross-worker Durable Object
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/referenced-durable-object-container-do-ref.test.ts --max-concurrency=1
+
+      - name: Run the referenced worker's container through devflare dev
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/dev-server/referenced-durable-object-container-dev.test.ts --max-concurrency=1
