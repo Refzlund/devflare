@@ -2,6 +2,11 @@
 // Wrangler accepts what devflare compiles for a durable_object container, and
 // maps it to the same Miniflare Durable Object options devflare's local runs use.
 // =============================================================================
+// → GOTCHA: this lives in a serial integration lane, not tests/unit, because
+//   importing Wrangler loads Miniflare through CommonJS. In the unit lane's one
+//   process that left other files' `await import('miniflare')` holding a
+//   method-less instance on Linux CI (`runtime.dispose is not a function`).
+//
 // The oracle is the installed Wrangler itself: `unstable_readConfig` runs its
 // config validation (which rejects any field the durable_object policy does not
 // take), and `unstable_getMiniflareWorkerOptions` is how `wrangler dev` attaches

@@ -91,7 +91,7 @@ export class Builder extends DurableObject {
 			await container.interceptOutboundHttps('*', handler)
 		}
 
-		container.start({ image: container.images.base, enableInternet: false })
+		container.start({ image: container.images.base, enableInternet: mode === 'open' })
 		try {
 			const port = container.getTcpPort(8080)
 			const deadline = Date.now() + 120000
@@ -122,6 +122,7 @@ export class Builder extends DurableObject {
 const containerServerSource = String.raw`
 import http from 'node:http'
 import https from 'node:https'
+import tls from 'node:tls'
 import { readFileSync } from 'node:fs'
 
 const CA_PATH = '/etc/cloudflare/certs/cloudflare-containers-ca.crt'
@@ -131,8 +132,10 @@ function fetchOnce(target) {
 		const url = new URL(target)
 		const client = url.protocol === 'https:' ? https : http
 		let ca
+		// Trust the intercept CA when it is mounted, beside the system roots, so a
+		// failure below is always the network's answer, never a missing file.
 		if (url.protocol === 'https:') {
-			try { ca = readFileSync(CA_PATH) } catch (error) { resolve({ ok: false, error: 'no CA at ' + CA_PATH }) ; return }
+			try { ca = [...tls.rootCertificates, readFileSync(CA_PATH, 'utf8')] } catch { ca = undefined }
 		}
 		const request = client.get(url, { timeout: 8000, ca }, (response) => {
 			let body = ''
@@ -157,6 +160,14 @@ http.createServer(async (request, response) => {
 }).listen(8080, '0.0.0.0')
 `
 
+/**
+ * How a request the network refused reads from inside the container: a DNS
+ * lookup that fails or times out, or a connection nobody answers. Anything else
+ * (a TLS error, a crashed probe) would not prove the request was blocked.
+ */
+const NETWORK_REFUSAL =
+	/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|timed out/
+
 /** One probe result, as the container reports it. */
 interface ProbeResult {
 	/** The URL the container fetched. */
@@ -174,7 +185,7 @@ interface ProbeResult {
 /** The Durable Object stub the test drives. */
 interface BuilderStub {
 	images(): Promise<Record<string, string>>
-	probe(mode: 'none' | 'named' | 'catch-all', urls: string[]): Promise<ProbeResult[]>
+	probe(mode: 'open' | 'none' | 'named' | 'catch-all', urls: string[]): Promise<ProbeResult[]>
 }
 
 let projectDir = ''
@@ -240,6 +251,17 @@ describe.skipIf(skipReason !== null)('durable_object container through createTes
 	})
 
 	test(
+		'control: with enableInternet: true the same container reaches the Internet',
+		async () => {
+			const results = await builder('open').probe('open', ['http://example.com/'])
+
+			console.log('[durable_object container] open:', JSON.stringify(results))
+			expect(results[0]).toMatchObject({ ok: true, status: 200 })
+		},
+		CONTAINER_TEST_TIMEOUT_MS
+	)
+
+	test(
 		'enableInternet: false holds: with no intercept, no request leaves the container',
 		async () => {
 			const results = await builder('none').probe('none', [
@@ -247,8 +269,10 @@ describe.skipIf(skipReason !== null)('durable_object container through createTes
 				'https://example.com/'
 			])
 
+			console.log('[durable_object container] blocked:', JSON.stringify(results))
 			for (const result of results) {
-				expect(result).toMatchObject({ ok: false })
+				expect(result.ok).toBe(false)
+				expect(result.error).toMatch(NETWORK_REFUSAL)
 			}
 		},
 		CONTAINER_TEST_TIMEOUT_MS
@@ -273,7 +297,9 @@ describe.skipIf(skipReason !== null)('durable_object container through createTes
 				status: 200,
 				body: 'intercepted GET https://secure.devflare.test/b'
 			})
+			console.log('[durable_object container] named:', JSON.stringify(results))
 			expect(results[2]).toMatchObject({ ok: false })
+			expect(results[2].error).toMatch(NETWORK_REFUSAL)
 		},
 		CONTAINER_TEST_TIMEOUT_MS
 	)
