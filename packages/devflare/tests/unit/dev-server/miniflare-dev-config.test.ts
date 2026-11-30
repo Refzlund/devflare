@@ -240,6 +240,23 @@ describe('buildMiniflareDevConfig', () => {
 			})
 		})
 
+		test('names the bundle error when the container class failed to bundle', () => {
+			expect(() =>
+				buildMiniflareDevConfig(
+					buildBaseInput({
+						config: { name: 'site-worker' },
+						doResult: {
+							...doResult,
+							bundles: new Map(),
+							classes: new Map(),
+							errors: [new Error('src/do/builder.ts: Unexpected token')]
+						},
+						localContainers
+					})
+				)
+			).toThrow('Durable Object bundling failed: src/do/builder.ts: Unexpected token')
+		})
+
 		test('leaves every Durable Object and the engine untouched without prepared containers', () => {
 			const mfConfig = buildMiniflareDevConfig(
 				buildBaseInput({ config: { name: 'site-worker' }, doResult })
@@ -261,7 +278,7 @@ describe('buildMiniflareDevConfig', () => {
 						localContainers
 					})
 				)
-			).toThrow('no Durable Object in files.durableObjects defines that class')
+			).toThrow('No Durable Object in files.durableObjects defines that class')
 		})
 	})
 })

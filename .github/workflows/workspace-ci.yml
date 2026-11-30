@@ -82,7 +82,7 @@ jobs:
         run: bun run devflare:ci
 
   # Starts a real durable_object scheduling-policy container through
-  # createTestContext(): devflare builds the image, workerd drives it through
+  # createTestContext() and devflare dev: devflare builds the image, workerd drives it through
   # ctx.container, and the test checks enableInternet: false and the outbound
   # intercepts. The runner's Docker engine is what the validate lane lacks a
   # flag for, so it runs here alone, and a skip fails the job.
@@ -124,7 +124,13 @@ jobs:
         shell: bash
         run: docker info --format '{{.ServerVersion}} {{.OperatingSystem}}'
 
-      - name: Run the durable_object container test
+      - name: Run the durable_object container test through createTestContext
         shell: bash
         working-directory: packages/devflare
         run: bun test tests/integration/test-context/durable-object-container.test.ts --max-concurrency=1
+
+      # devflare dev hosts the object in a worker of its own, so it is graded separately.
+      - name: Run the durable_object container test through devflare dev
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/dev-server/durable-object-container-dev.test.ts --max-concurrency=1

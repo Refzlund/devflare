@@ -438,7 +438,8 @@ function pickContainerFor(
  *
  * @param localContainers - The prepared containers.
  * @param doResult - The bundled Durable Objects.
- * @throws When a container's class has no bundled Durable Object.
+ * @throws When a container's class has no bundled Durable Object, naming any
+ *   bundle error that caused it.
  */
 function assertEveryContainerHasAWorker(
 	localContainers: PreparedLocalDurableObjectContainers,
@@ -449,8 +450,15 @@ function assertEveryContainerHasAWorker(
 		(className) => !bundledClasses.has(className)
 	)
 	if (missing.length > 0) {
+		// A class whose module failed to bundle is missing too; name that cause
+		// first, or the message would send the reader looking at the config.
+		const bundleErrors = doResult?.errors.map((error) => error.message) ?? []
+		const cause =
+			bundleErrors.length > 0
+				? ` Durable Object bundling failed: ${bundleErrors.join('; ')}`
+				: ' No Durable Object in files.durableObjects defines that class.'
 		throw new Error(
-			`durable_object containers name ${missing.map((name) => `"${name}"`).join(', ')}, but no Durable Object in files.durableObjects defines that class.`
+			`durable_object containers name ${missing.map((name) => `"${name}"`).join(', ')}, but no bundled Durable Object serves it.${cause}`
 		)
 	}
 }

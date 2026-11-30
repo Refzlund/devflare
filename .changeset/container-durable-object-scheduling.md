@@ -3,9 +3,10 @@
 ---
 
 Containers can use Cloudflare's `durable_object` scheduling policy, where the Durable Object picks
-the image and instance size each time it calls `ctx.container.start()`. Cloudflare has deprecated
-the `default` policy and stops updating the `Container` class from `@cloudflare/containers` after
-2026-12-31, so this is the shape new containers should take.
+the image and instance size each time it calls `ctx.container.start()`. Cloudflare's
+scheduling-policy docs mark the `default` policy deprecated, and its 2026-09-30 announcement says
+the `Container` class from `@cloudflare/containers` gets no updates after 2026-12-31, so this is the
+shape new containers should take.
 
 ```ts
 containers: [
@@ -37,3 +38,9 @@ devflare refuses and points at WSL, as Wrangler does. `DEVFLARE_ENABLE_CONTAINER
 them, leaving `ctx.container` undefined. `devflare workspace dev` does not run them yet and refuses
 an app that declares one, and `containers.start()` refuses a `durable_object` entry, which only its
 Durable Object can start.
+
+**For TypeScript consumers:** a `containers` entry's type is now a union of the two policies'
+shapes, so code that reads `config.containers[i].image` must first check `schedulingPolicy`. Only a
+container on a Durable Object that
+the worker under test or under `devflare dev` defines runs locally; one declared by a worker it only
+references does not.

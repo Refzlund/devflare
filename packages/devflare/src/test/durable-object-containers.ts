@@ -319,7 +319,9 @@ export async function prepareLocalDurableObjectContainers(
 	return {
 		engine,
 		containerEngine: {
-			localDocker: { socketPath: await resolveEngineSocket(engine, runner, env) }
+			localDocker: {
+				socketPath: await resolveEngineSocket(engine, runner, env, options.platform)
+			}
 		},
 		containersByClassName: new Map(
 			plan.map((container) => [container.className, toMiniflareContainerOption(container)])
@@ -351,6 +353,10 @@ async function prepareImage(
 			engine,
 			[
 				'build',
+				// Wrangler's own flags: `--load` puts the image in the engine's store
+				// even under a buildx `docker-container` builder, which otherwise
+				// keeps it in the build cache where workerd cannot start it.
+				...(engine === 'docker' ? ['--load', '--provenance=false'] : []),
 				'--platform',
 				CONTAINER_PLATFORM,
 				'-t',
@@ -414,17 +420,24 @@ async function ensureEgressInterceptorImage(
 /**
  * Find the engine's API socket for workerd, in Wrangler's order: an explicit
  * `WRANGLER_DOCKER_HOST` or `DOCKER_HOST`, then the engine's own answer
- * (Docker's current context, Podman's remote socket), then Docker's default.
+ * (Docker's current context; Podman's host-side socket), then Docker's default.
+ *
+ * → GOTCHA: on macOS Podman runs in a VM, and `podman info` reports the
+ *   socket's path inside it, which the host cannot open; the machine's
+ *   connection info names the host-side socket. Neither Podman branch has run
+ *   against a real Podman; only Docker on Linux is engine-tested.
  *
  * @param engine - The engine that answered.
  * @param runner - Command runner.
  * @param env - Process environment.
+ * @param platform - Host platform. @default process.platform
  * @returns A socket URL such as `unix:///var/run/docker.sock`.
  */
 export async function resolveEngineSocket(
 	engine: ContainerEngineName,
 	runner: ContainerCommandRunner,
-	env: Record<string, string | undefined>
+	env: Record<string, string | undefined>,
+	platform: NodeJS.Platform = process.platform
 ): Promise<string> {
 	const explicit = env.WRANGLER_DOCKER_HOST ?? env.DOCKER_HOST
 	if (explicit) {
@@ -434,7 +447,9 @@ export async function resolveEngineSocket(
 	const query =
 		engine === 'docker'
 			? ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']
-			: ['info', '--format', '{{.Host.RemoteSocket.Path}}']
+			: platform === 'darwin'
+				? ['machine', 'inspect', '--format', '{{.ConnectionInfo.PodmanSocket.Path}}']
+				: ['info', '--format', '{{.Host.RemoteSocket.Path}}']
 	const answer = await runner.exec(engine, query)
 	const socket = answer.exitCode === 0 ? answer.stdout.trim() : ''
 
@@ -530,7 +545,7 @@ export function attachDurableObjectContainers(
 	)
 	if (unattached.length > 0) {
 		throw new Error(
-			`durable_object containers name ${unattached.map((name) => `"${name}"`).join(', ')}, but no Durable Object binding in this worker serves that class. Add a bindings.durableObjects entry for it; a container attached to another worker's class runs with that worker.`
+			`durable_object containers name ${unattached.map((name) => `"${name}"`).join(', ')}, but no Durable Object binding in this worker serves that class. Add a bindings.durableObjects entry for that class to this config. A container on a Durable Object that another worker defines is not run locally.`
 		)
 	}
 

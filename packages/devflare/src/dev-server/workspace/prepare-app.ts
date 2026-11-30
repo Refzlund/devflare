@@ -144,6 +144,8 @@ export async function prepareWorkspaceApp(
 	const loaded = await loadConfig({ cwd: appCwd, configFile: configPath })
 	const config = await resolveDevConfig(loaded, { cwd: appCwd, configPath })
 	const appName = input.appName ?? config.name
+	// Refused before anything starts (shim, bundler), since it reads only the config.
+	assertNoLocalDurableObjectContainers(appName, config, appCwd)
 	const serviceBindingResolution = config.bindings?.services
 		? await resolveServiceBindings(config, appCwd)
 		: null
@@ -227,8 +229,6 @@ export async function prepareWorkspaceApp(
 		})
 		await browserShim.start()
 	}
-
-	assertNoLocalDurableObjectContainers(appName, config, appCwd)
 
 	// --- build this app's worker set (reused verbatim) ------------------------
 	const built = buildMiniflareDevConfig({

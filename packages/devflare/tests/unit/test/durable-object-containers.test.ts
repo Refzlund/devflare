@@ -313,7 +313,7 @@ describe('prepareLocalDurableObjectContainers', () => {
 		expect(calls).toEqual([
 			'docker info',
 			[
-				'docker build --platform linux/amd64',
+				'docker build --load --provenance=false --platform linux/amd64',
 				`-t ${baseTag}`,
 				`-f ${resolve(configDir, 'container/Dockerfile')}`,
 				'--build-arg BUN_VERSION=1.4.2',
@@ -401,12 +401,20 @@ describe('resolveEngineSocket', () => {
 		expect(calls).toEqual([])
 	})
 
-	test("asks Podman for its remote socket and falls back to Docker's default", async () => {
+	test("asks Podman for its host-side socket, per platform, and falls back to Docker's default", async () => {
 		const podman = createRecordingRunner(() => ({ stdout: '/run/user/1000/podman/podman.sock' }))
-		expect(await resolveEngineSocket('podman', podman.runner, {})).toBe(
+		expect(await resolveEngineSocket('podman', podman.runner, {}, 'linux')).toBe(
 			'unix:///run/user/1000/podman/podman.sock'
 		)
 		expect(podman.calls).toEqual(['podman info --format {{.Host.RemoteSocket.Path}}'])
+
+		const machine = createRecordingRunner(() => ({ stdout: '/Users/me/podman.sock\n' }))
+		expect(await resolveEngineSocket('podman', machine.runner, {}, 'darwin')).toBe(
+			'unix:///Users/me/podman.sock'
+		)
+		expect(machine.calls).toEqual([
+			'podman machine inspect --format {{.ConnectionInfo.PodmanSocket.Path}}'
+		])
 
 		const silent = createRecordingRunner(() => ({ exitCode: 1 }))
 		expect(await resolveEngineSocket('docker', silent.runner, {})).toBe(

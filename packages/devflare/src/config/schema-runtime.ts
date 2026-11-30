@@ -418,7 +418,7 @@ const MAX_DURABLE_OBJECT_CONTAINER_IMAGE_NAME_LENGTH = 128
 
 /**
  * A Cloudflare Containers application under the `durable_object` scheduling
- * policy (public beta since 2026-09-30).
+ * policy (a public beta, per Cloudflare's scheduling-policy docs).
  *
  * The Durable Object picks the image and instance size each time it calls
  * `ctx.container.start()`, so the Wrangler entry carries only the class, the
