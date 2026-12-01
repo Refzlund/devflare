@@ -13,7 +13,7 @@ import {
 	prepareConfigResourcesForDeploy
 } from '../../config'
 import { stringifyConfig } from '../../config/compiler'
-import { ZoneProvisionError } from '../../config/deploy-zones'
+import { ZoneProvisionError, type ZoneProvisionResult } from '../../config/deploy-zones'
 import { resolveConfigEnvVarsForEnvironment } from '../../config/env-vars-for-environment'
 import { generatedDir } from '../../utils/generated-dir'
 import { getDependencies } from '../dependencies'
@@ -33,6 +33,7 @@ import {
 } from '../preview'
 import { createCliTheme, dim, green, logLine, yellow, yellowBold } from '../ui'
 import { prepareBuildArtifacts } from './build-artifacts'
+import { describeAfterUploadRoutingFailure } from './deploy/after-upload'
 import { inferRecordSource, writeDeployResultMetadata } from './deploy/metadata'
 import {
 	prepareDeployConfig,
@@ -172,6 +173,10 @@ export async function runDeployCommand(
 						dim('Resolved view (would-create placeholders for missing resources):', theme)
 					)
 					logLine(logger, stringifyConfig(resolvedWranglerConfig))
+					// The routes a real deploy writes only after the upload. Describe-only preparation bound
+					// this step to its stubbed API, so running it here reads live state and writes nothing.
+					const afterUpload: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+					await describeResult.provisionAfterUpload?.(afterUpload)
 					const wouldCreate = [
 						...describeResult.created.kv.map((n) => `KV: ${n}`),
 						...describeResult.created.d1.map((n) => `D1: ${n}`),
@@ -183,7 +188,8 @@ export async function runDeployCommand(
 						// this list — both are resolve-only, so they can never appear in `created` and the omission
 						// was invisible; included now so the next resolve-only family does not inherit the gap.
 						...describeResult.created.zones,
-						...describeResult.created.subscriptions
+						...describeResult.created.subscriptions,
+						...afterUpload.created.map((label) => `${label} — after the upload`)
 					]
 					if (wouldCreate.length > 0) {
 						logLine(logger, dim(`Would create:\n  - ${wouldCreate.join('\n  - ')}`, theme))
@@ -715,6 +721,44 @@ export async function runDeployCommand(
 				logger.success(
 					`Routed ${rolloutPercentage}% of production traffic to version ${resolvedVersionId}`
 				)
+			}
+
+			// → KEY: Email Routing to a Worker waits for the upload, because Cloudflare refuses a route
+			//   naming a Worker that does not exist yet. It runs here — after the upload is PROVEN and,
+			//   for a percentage rollout, after the traffic split — so a failed upload or rollout never
+			//   reaches it. A version-only upload runs it too: the script exists once any version is
+			//   uploaded, and preparation has already reconciled the zone's other routes, so skipping
+			//   these would leave the zone half-reconciled. (A preview has no zone work at all.)
+			if (prepared.deployResources.provisionAfterUpload) {
+				const routed: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+				logLine(logger, dim('Pointing Email Routing at the uploaded Worker…', theme))
+				try {
+					await prepared.deployResources.provisionAfterUpload(routed)
+				} catch (error) {
+					const failure = describeAfterUploadRoutingFailure({
+						workerName: prepared.config.name,
+						versionId: resolvedVersionId,
+						error,
+						progress: routed
+					})
+					await persistDeployMetadata({
+						status: 'failure',
+						exitCode: 1,
+						error: failure
+					})
+					logger.error(failure)
+					return { exitCode: 1, output: structuredOutput }
+				}
+
+				if (routed.created.length > 0) {
+					logLine(logger, `Provisioned after the upload: ${routed.created.join(', ')}`)
+				}
+				if (routed.existing.length > 0) {
+					logLine(logger, `Reused after the upload: ${routed.existing.join(', ')}`)
+				}
+				for (const warning of routed.warnings) {
+					logger.warn(warning)
+				}
 			}
 
 			if (resolvedAccountId) {

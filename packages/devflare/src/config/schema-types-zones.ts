@@ -27,6 +27,9 @@ export interface EmailRoutingRuleInput {
 	 *
 	 * One of `worker`, `forward` or `drop` — exactly one, never two.
 	 *
+	 * Set after the deploy's upload rather than before it, because Cloudflare refuses a route to a
+	 * Worker that does not exist yet — so naming the Worker this config deploys works on its first deploy.
+	 *
 	 * @example
 	 * ```ts
 	 * worker: 'example-api'
@@ -80,6 +83,9 @@ export interface EmailRoutingRuleInput {
 export interface EmailRoutingCatchAllInput {
 	/**
 	 * Hand unclaimed mail to this Worker, by script name.
+	 *
+	 * Set after the deploy's upload rather than before it, because Cloudflare refuses a route to a
+	 * Worker that does not exist yet — so naming the Worker this config deploys works on its first deploy.
 	 *
 	 * @example
 	 * ```ts

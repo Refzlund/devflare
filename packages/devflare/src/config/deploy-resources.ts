@@ -48,7 +48,13 @@ import {
 	withResolvedIdBindings
 } from './binding-resolution-helpers'
 import { provisionEventSubscriptions, type SubscriptionProvisionApi } from './deploy-subscriptions'
-import { provisionZoneResources, type ZoneProvisionApi } from './deploy-zones'
+import {
+	hasWorkerEmailRoutes,
+	provisionWorkerEmailRoutes,
+	provisionZoneResources,
+	type ZoneProvisionApi,
+	type ZoneProvisionResult
+} from './deploy-zones'
 import type { PreviewResolutionOptions } from './preview'
 import { brandAsDeployConfig, type DeployConfig, resolveResources } from './resolve-phased'
 import { ConfigResourceResolutionError } from './resource-resolution'
@@ -181,6 +187,18 @@ export interface PrepareConfigResourcesForDeployResult {
 	created: DeployResourceNames
 	existing: DeployResourceNames
 	warnings: string[]
+	/**
+	 * The zone work this deploy owes AFTER Wrangler's upload — the Email Routing routes whose action
+	 * is `worker` — bound to the account and the (dry-run-stubbed, when describing) API this
+	 * preparation used. Absent when there is none, which includes every preview.
+	 *
+	 * → KEY: call it only once the upload has been PROVEN. Cloudflare refuses a route naming a Worker
+	 *   that does not exist yet, so on a first deploy it can only succeed after the upload; and after
+	 *   a failed upload nothing new is pointed at a Worker that may not be there.
+	 *
+	 * @param result - the caller's accumulator, appended to in place so a throw still reports progress.
+	 */
+	provisionAfterUpload?: (result: ZoneProvisionResult) => Promise<void>
 }
 
 interface ResolvedResourceIdsByNameResult {
@@ -710,6 +728,11 @@ export async function prepareMaterializedConfigResourcesForDeploy(
 		// zone is touched — and a zone left half-provisioned is the one kind of orphan a user cannot
 		// simply ignore, because it is already routing real mail.
 		//
+		// → KEY: "last in preparation" is not last in the deploy for the routes whose action is
+		//   `worker`. Cloudflare refuses those until the Worker exists, so `provisionZoneResources`
+		//   skips them and `provisionAfterUpload` below carries them past the upload. Everything they
+		//   need from the zone (routing enabled) still happens here, under the same fail-early rule.
+		//
 		// → KEY: the accumulator arrays are passed IN rather than a result being returned. A returned
 		//   value is lost on a throw, which is exactly when the orphan report matters — the failure
 		//   this guards against is enabling Email Routing (rewriting the domain's MX records), then
@@ -733,6 +756,14 @@ export async function prepareMaterializedConfigResourcesForDeploy(
 				{ created: created.subscriptions, existing: existing.subscriptions, warnings }
 			)
 		}
+
+		// Bound to the SAME `cloudflareApi` object, so a describe-only preparation hands back a step
+		// whose mutations are the stubs above — a dry-run can run it to plan, and change nothing.
+		const provisionAfterUpload =
+			hasZoneWork && hasWorkerEmailRoutes(resolvedConfig.zones)
+				? (result: ZoneProvisionResult) =>
+						provisionWorkerEmailRoutes(resolvedConfig.zones, accountId, cloudflareApi, result)
+				: undefined
 
 		const config = withResolvedIdBindings(resolvedConfig, {
 			kv: kvBindings
@@ -764,7 +795,8 @@ export async function prepareMaterializedConfigResourcesForDeploy(
 			config: brandAsDeployConfig(config),
 			created,
 			existing,
-			warnings
+			warnings,
+			...(provisionAfterUpload ? { provisionAfterUpload } : {})
 		}
 	} catch (err) {
 		throw decorateOrphanError(err, created)

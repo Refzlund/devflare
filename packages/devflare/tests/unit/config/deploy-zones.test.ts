@@ -2,6 +2,8 @@ import { describe, expect, mock, test } from 'bun:test'
 import { prepareMaterializedConfigResourcesForDeploy } from '../../../src/config/deploy-resources'
 import {
 	DEVFLARE_RECORD_COMMENT,
+	EmailRouteError,
+	provisionWorkerEmailRoutes,
 	provisionZoneResources,
 	qualifyRecordName,
 	type ZoneProvisionApi,
@@ -85,6 +87,20 @@ async function provision(
 	return result
 }
 
+/** Run the AFTER-UPLOAD pass — the Worker-targeted routes — and hand back what it filled. */
+async function provisionAfterUpload(
+	zones: DevflareConfig['zones'],
+	api: ZoneProvisionApi
+): Promise<ZoneProvisionResult> {
+	const result: ZoneProvisionResult = {
+		created: [],
+		existing: [],
+		warnings: []
+	}
+	await provisionWorkerEmailRoutes(zones, 'acct_1', api, result)
+	return result
+}
+
 describe('qualifyRecordName — where a declared record actually lands', () => {
 	test('a relative name resolves against the domain it was declared under', () => {
 		expect(qualifyRecordName('_dmarc', 'example.com')).toBe('_dmarc.example.com')
@@ -112,11 +128,11 @@ describe('qualifyRecordName — where a declared record actually lands', () => {
 	})
 })
 
-describe('provisionZoneResources — Email Routing', () => {
+describe('Email Routing rules and the catch-all', () => {
 	test('creates a declared rule that is not there, matching Cloudflare shape', async () => {
 		const api = makeZoneApi()
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -155,7 +171,7 @@ describe('provisionZoneResources — Email Routing', () => {
 			])
 		})
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -191,7 +207,7 @@ describe('provisionZoneResources — Email Routing', () => {
 			])
 		})
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -213,7 +229,7 @@ describe('provisionZoneResources — Email Routing', () => {
 		// rejects this too; the runtime must not depend on that being the only guard.)
 		const api = makeZoneApi()
 
-		await provision(
+		await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -312,6 +328,172 @@ describe('provisionZoneResources — Email Routing', () => {
 		expect(api.setEmailRoutingCatchAll.mock.calls[0]?.[1]).toMatchObject({
 			enabled: true
 		})
+	})
+})
+
+describe('Email Routing to a Worker waits for the upload', () => {
+	/*
+		Cloudflare refuses a route naming a Worker that does not exist yet (`2016: Workers Script Info
+		not found`), so an app routing mail to ITS OWN worker could never pass its first deploy while
+		those routes were written in preparation. Preparation now skips every `worker` route and
+		`provisionWorkerEmailRoutes` writes them after the upload.
+	*/
+	const selfRouting: DevflareConfig['zones'] = {
+		'example.com': {
+			emailRouting: {
+				rules: [
+					{ to: 'press@example.com', forward: ['someone@example.net'] },
+					{ to: 'inbox@example.com', worker: 'emailing' }
+				],
+				catchAll: { worker: 'emailing' }
+			}
+		}
+	}
+
+	test('preparation sets NO worker route — not the rule, not the catch-all', async () => {
+		// Mutant: dropping the `!isWorkerTargeted` filter on the catch-all or the rules in
+		// `provisionEmailRouting` puts the write back before the upload, which is the defect.
+		const api = makeZoneApi()
+
+		const result = await provision(selfRouting, api)
+
+		expect(api.setEmailRoutingCatchAll).not.toHaveBeenCalled()
+		const ruleActions = api.createEmailRoutingRule.mock.calls.map(
+			(call) => call[1].actions[0]?.type
+		)
+		expect(ruleActions).not.toContain('worker')
+		expect(result.created.join('\n')).not.toContain('inbox@example.com')
+		expect(result.created.join('\n')).not.toContain('catch-all')
+	})
+
+	test('preparation still creates the FORWARD rule, and its destination first', async () => {
+		// Only `worker` actions moved. Mutant: filtering every rule out of preparation (or skipping
+		// `provisionRoutingRules` there) leaves forwarding rules unwritten.
+		const order: string[] = []
+		const api = makeZoneApi({
+			listDestinationAddresses: mock(async () => []),
+			createDestinationAddress: mock(async (_accountId: string, email: string) => {
+				order.push('address')
+				return { email }
+			}),
+			createEmailRoutingRule: mock(async (_zoneId: string, rule) => {
+				order.push(`rule:${rule.actions[0]?.type}`)
+				return rule
+			})
+		})
+
+		const result = await provision(selfRouting, api)
+
+		expect(order).toEqual(['address', 'rule:forward'])
+		expect(result.created).toContain('Email rule press@example.com (zone example.com)')
+	})
+
+	test('the after-upload pass sets the worker rule and the worker catch-all, and only those', async () => {
+		const api = makeZoneApi()
+
+		const result = await provisionAfterUpload(selfRouting, api)
+
+		expect(api.createEmailRoutingRule).toHaveBeenCalledTimes(1)
+		expect(api.createEmailRoutingRule.mock.calls[0]?.[1].actions).toEqual([
+			{ type: 'worker', value: ['emailing'] }
+		])
+		expect(api.setEmailRoutingCatchAll).toHaveBeenCalledTimes(1)
+		expect(api.setEmailRoutingCatchAll.mock.calls[0]?.[1]).toMatchObject({
+			enabled: true,
+			actions: [{ type: 'worker', value: ['emailing'] }]
+		})
+		// It touches nothing preparation owns: no routing switch, no destination, no DNS.
+		expect(api.getEmailRoutingSettings).not.toHaveBeenCalled()
+		expect(api.listDestinationAddresses).not.toHaveBeenCalled()
+		expect(result.created).toEqual([
+			'Email rule inbox@example.com (zone example.com)',
+			'Email catch-all (zone example.com) — set to worker'
+		])
+	})
+
+	test('a worker rule keeps the priority its place in the WHOLE list gives it', async () => {
+		// Mutant: numbering by index within the after-upload subset gives `inbox@` priority 1, the
+		// same as `press@`, so the split silently reorders the zone's rules.
+		const api = makeZoneApi()
+
+		await provisionAfterUpload(selfRouting, api)
+
+		expect(api.createEmailRoutingRule.mock.calls[0]?.[1].priority).toBe(2)
+	})
+
+	test('a second deploy is a no-op that reports every worker route as existing', async () => {
+		const api = makeZoneApi({
+			listEmailRoutingRules: mock(async () => [
+				{
+					tag: 'r2',
+					matchers: [
+						{
+							type: 'literal' as const,
+							field: 'to' as const,
+							value: 'inbox@example.com'
+						}
+					],
+					actions: [{ type: 'worker' as const, value: ['emailing'] }]
+				}
+			]),
+			getEmailRoutingCatchAll: mock(async () => ({
+				enabled: true,
+				matchers: [{ type: 'all' as const }],
+				actions: [{ type: 'worker' as const, value: ['emailing'] }]
+			}))
+		})
+
+		const result = await provisionAfterUpload(selfRouting, api)
+
+		expect(api.createEmailRoutingRule).not.toHaveBeenCalled()
+		expect(api.setEmailRoutingCatchAll).not.toHaveBeenCalled()
+		expect(result.created).toEqual([])
+		expect(result.existing).toEqual([
+			'Email rule inbox@example.com (zone example.com)',
+			'Email catch-all (zone example.com)'
+		])
+	})
+
+	test('a domain with no worker route costs the after-upload pass no request at all', async () => {
+		const api = makeZoneApi()
+
+		await provisionAfterUpload(
+			{
+				'example.com': {
+					emailRouting: {
+						rules: [{ to: 'a@example.com', drop: true }],
+						catchAll: { drop: true }
+					},
+					dns: [{ type: 'TXT', name: '_dmarc', content: 'v=DMARC1; p=none' }]
+				}
+			},
+			api
+		)
+
+		expect(api.resolveZone).not.toHaveBeenCalled()
+	})
+
+	test("a failed write names the route, keeping Cloudflare's own error as the cause", async () => {
+		const cloudflare = new Error(
+			'Cloudflare PUT /zones/zone_1/email/routing/rules/catch_all failed (2016): Workers Script Info not found'
+		)
+		const api = makeZoneApi({
+			setEmailRoutingCatchAll: mock(async () => {
+				throw cloudflare
+			})
+		})
+		const result: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+
+		const failure = provisionWorkerEmailRoutes(selfRouting, 'acct_1', api, result)
+
+		await expect(failure).rejects.toBeInstanceOf(EmailRouteError)
+		await failure.catch((error: EmailRouteError) => {
+			expect(error.route).toBe('Email catch-all (zone example.com)')
+			expect(error.cause).toBe(cloudflare)
+			expect(error.message).toContain('Workers Script Info not found')
+		})
+		// The rule before it was set, and the accumulator still says so after the throw.
+		expect(result.created).toEqual(['Email rule inbox@example.com (zone example.com)'])
 	})
 })
 
@@ -899,6 +1081,26 @@ describe('the deploy path guards zone provisioning', () => {
 		expect(result.created.zones.length).toBeGreaterThan(0)
 	})
 
+	test('describeOnly hands back an after-upload step that PLANS the worker routes and writes nothing', async () => {
+		// `--dry-run` runs this step to list what a real deploy would set after the upload. It is bound
+		// to the stubbed API, so the worker rule shows up as a would-create while no write leaves.
+		// Mutant: binding the step to a fresh, unstubbed API instead of the stubbed object makes
+		// `createEmailRoutingRule` fire here.
+		const api = worstCaseApi()
+
+		const prepared = await prepareMaterializedConfigResourcesForDeploy(config, {
+			accountId: 'acct_1',
+			describeOnly: true,
+			cloudflare: api
+		})
+		const afterUpload: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+		await prepared.provisionAfterUpload?.(afterUpload)
+
+		expectNoMutation(api)
+		expect(api.listEmailRoutingRules).toHaveBeenCalledTimes(1)
+		expect(afterUpload.created).toEqual(['Email rule support@example.com (zone example.com)'])
+	})
+
 	test('a PREVIEW deploy provisions no zone resources, and does not even look', async () => {
 		// A rule or a record belongs to the whole domain and has no branch-scoped form, so a preview
 		// that provisioned them would redirect production mail from a feature branch and leave the
@@ -915,17 +1117,24 @@ describe('the deploy path guards zone provisioning', () => {
 		expectNoMutation(api)
 		expect(api.resolveZone).not.toHaveBeenCalled()
 		expect(result.created.zones).toEqual([])
+		// Nor anything left for after the upload.
+		expect(result.provisionAfterUpload).toBeUndefined()
 	})
 
 	test('a real deploy DOES perform them, so both guards above are measuring something', async () => {
 		// The control for both. Same config, same mocks, neither guard engaged.
 		const api = worstCaseApi()
 
-		await prepareMaterializedConfigResourcesForDeploy(config, {
+		const prepared = await prepareMaterializedConfigResourcesForDeploy(config, {
 			accountId: 'acct_1',
 			cloudflare: api
 		})
 
+		// The declared rule routes to a Worker, so preparation leaves it for after the upload…
+		expect(api.createEmailRoutingRule).not.toHaveBeenCalled()
+		await prepared.provisionAfterUpload?.({ created: [], existing: [], warnings: [] })
+
+		// …and the step it hands back writes it.
 		expect(api.enableEmailRouting).toHaveBeenCalledTimes(1)
 		expect(api.createEmailRoutingRule).toHaveBeenCalledTimes(1)
 		expect(api.setEmailRoutingCatchAll).toHaveBeenCalledTimes(1)

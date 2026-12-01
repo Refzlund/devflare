@@ -7,6 +7,12 @@
 	order, because sending is the precondition for the rest of a domain's mail
 	and Cloudflare writes records of its own while onboarding it. Sending is
 	OUTBOUND and routing is INBOUND; they are separate products sharing a zone.
+
+	Two passes, at two moments of a deploy. `provisionZoneResources` runs in
+	deploy PREPARATION, before Wrangler uploads anything, and does all of the
+	above EXCEPT the routes whose action is `worker`. Those are
+	`provisionWorkerEmailRoutes`, which the deploy command runs only after the
+	upload has been proven.
 	Lives beside `deploy-resources.ts` rather
 	than inside it because everything there is account-scoped and shares one
 	list/create shape, while these need a zone lookup first and reconcile on
@@ -21,6 +27,13 @@
 	  the orphan report — the thing that tells an operator their MX records were
 	  just rewritten before the deploy died — is only worth having if it survives
 	  exactly that.
+	→ KEY: a route whose action is `worker` must not be written before the upload.
+	  Cloudflare refuses a rule or catch-all naming a Worker that does not exist
+	  yet (`2016: Workers Script Info not found`), so a config routing mail to
+	  its OWN worker could never succeed on its first deploy into an account. All
+	  worker routes wait, not only self-targeted ones: the rule is one predicate
+	  rather than a name comparison, and waiting costs nothing when the Worker
+	  already exists.
 	→ NOTE: rules are reconciled by ADDRESS and records by TYPE+NAME+CONTENT, so
 	  deploying twice is a no-op rather than a pile of duplicates. Nothing is ever
 	  DELETED — a zone always carries rules and records this config never mentioned.
@@ -93,6 +106,47 @@ export class ZoneProvisionError extends Error {
 	override name = 'ZoneProvisionError'
 }
 
+/**
+ * Raised when an Email Routing route could not be read or written, naming the route.
+ *
+ * The bare Cloudflare error names an endpoint (`PUT …/rules/catch_all`), not the address whose mail
+ * is now going nowhere. That matters most after the upload: the Worker is already live there, and
+ * the deploy command has to tell the operator exactly which route is missing.
+ */
+export class EmailRouteError extends Error {
+	override name = 'EmailRouteError'
+
+	/**
+	 * @param route - the route in the same words the created/existing labels use, e.g. `Email catch-all (zone example.com)`.
+	 * @param cause - what Cloudflare (or the lookup before it) actually said.
+	 */
+	constructor(
+		readonly route: string,
+		cause: unknown
+	) {
+		super(`${route}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+	}
+}
+
+/** A domain's `emailRouting` block, as declared. */
+type DeclaredEmailRouting = NonNullable<
+	NonNullable<DevflareConfig['zones']>[string]['emailRouting']
+>
+
+/** One declared per-address rule. */
+type DeclaredRoutingRule = NonNullable<DeclaredEmailRouting['rules']>[number]
+
+/** A declared rule with the priority its position in the WHOLE declared list gives it. */
+interface PrioritisedRoutingRule {
+	/** The rule as declared. */
+	declared: DeclaredRoutingRule
+	/**
+	 * 1-based, from the rule's index among ALL the domain's rules — never among the subset one pass
+	 * handles, or splitting the passes would renumber every rule after the first worker rule.
+	 */
+	priority: number
+}
+
 /** The note Devflare writes onto records it created, so a later pass can tell which are its own. */
 export const DEVFLARE_RECORD_COMMENT = 'Managed by Devflare'
 
@@ -130,6 +184,22 @@ function toRoutingActions(declared: {
 }
 
 /**
+ * @description Whether a declared rule or catch-all hands mail to a Worker, which is what decides the
+ * pass it belongs to.
+ *
+ * @param declared - a rule or catch-all as declared.
+ * @returns true for a `worker` action, which Cloudflare refuses until that Worker exists.
+ */
+export function isWorkerTargeted(declared: { worker?: string }): boolean {
+	return declared.worker !== undefined
+}
+
+/** Pair every declared rule with the priority its position in the full list gives it. */
+function prioritise(rules: DeclaredRoutingRule[]): PrioritisedRoutingRule[] {
+	return rules.map((declared, index) => ({ declared, priority: index + 1 }))
+}
+
+/**
  * Whether two action arrays say the same thing, for deciding if a write is needed.
  *
  * → NOTE: compared element by element rather than by joining on a separator. Any separator has to be
@@ -157,6 +227,22 @@ function sameActions(left: EmailRoutingAction[], right: EmailRoutingAction[]): b
 function ruleAddress(rule: EmailRoutingRule): string | null {
 	const literal = rule.matchers.find((matcher) => matcher.type === 'literal')
 	return literal?.value?.toLowerCase() ?? null
+}
+
+/**
+ * @description Run one Cloudflare call for a route, and name that route if it fails.
+ *
+ * @param route - the route in the words the created/existing labels use.
+ * @param call - the read or write to make.
+ * @returns whatever the call returned.
+ * @throws {EmailRouteError} wrapping the call's own error as its `cause`.
+ */
+async function attributeTo<T>(route: string, call: () => Promise<T>): Promise<T> {
+	try {
+		return await call()
+	} catch (error) {
+		throw new EmailRouteError(route, error)
+	}
 }
 
 /**
@@ -222,13 +308,16 @@ async function provisionForwardDestinations(
 }
 
 /**
- * @description Bring one zone's Email Routing to the declared state.
+ * @description Bring one zone's Email Routing to the declared state, except the routes whose action
+ * is `worker` — those wait for the upload (`provisionWorkerEmailRoutes`).
  *
+ * @param accountId - the account destination addresses belong to.
  * @param zone - the resolved zone, and the domain it was reached through.
  * @param declared - the domain's `emailRouting` block.
  * @param api - the injected Cloudflare calls.
  * @param result - the caller's accumulator, appended to in place so a throw still reports progress.
  * @throws {ZoneProvisionError} when routing is off and `enable` was not given.
+ * @throws {EmailRouteError} when a rule or the catch-all cannot be read or written.
  */
 async function provisionEmailRouting(
 	accountId: string,
@@ -263,25 +352,35 @@ async function provisionEmailRouting(
 	// email somebody has to click.
 	await provisionForwardDestinations(accountId, declared, api, result)
 
-	await provisionRoutingRules(zone, declared.rules ?? [], api, result)
+	// Worker-targeted routes are NOT written here; `provisionWorkerEmailRoutes` writes them once the
+	// upload has made the Worker exist. Everything they depend on — routing enabled — is done above.
+	const rules = prioritise(declared.rules ?? []).filter((rule) => !isWorkerTargeted(rule.declared))
+	await provisionRoutingRules(zone, rules, api, result)
 
-	if (declared.catchAll) {
+	if (declared.catchAll && !isWorkerTargeted(declared.catchAll)) {
 		await provisionCatchAll(zone, declared.catchAll, api, result)
 	}
 }
 
-/** Create the declared rules that are not already present, matching on address. */
+/**
+ * @description Create the given declared rules that are not already present, matching on address.
+ *
+ * @param zone - the resolved zone the rules live in.
+ * @param declaredRules - the rules this pass owns, each carrying its priority in the full declared list.
+ * @param api - the injected Cloudflare calls.
+ * @param result - the caller's accumulator, appended to in place.
+ */
 async function provisionRoutingRules(
 	zone: ResolvedZone,
-	declaredRules: NonNullable<
-		NonNullable<NonNullable<DevflareConfig['zones']>[string]['emailRouting']>['rules']
-	>,
+	declaredRules: PrioritisedRoutingRule[],
 	api: ZoneProvisionApi,
 	result: ZoneProvisionResult
 ): Promise<void> {
 	if (declaredRules.length === 0) return
 
-	const live = await api.listEmailRoutingRules(zone.id)
+	const live = await attributeTo(`Email rules (zone ${zone.name})`, () =>
+		api.listEmailRoutingRules(zone.id)
+	)
 	const claimed = new Map(
 		live.flatMap((rule) => {
 			const address = ruleAddress(rule)
@@ -289,7 +388,7 @@ async function provisionRoutingRules(
 		})
 	)
 
-	for (const [index, declared] of declaredRules.entries()) {
+	for (const { declared, priority } of declaredRules) {
 		const address = declared.to.toLowerCase()
 		const existing = claimed.get(address)
 		const actions = toRoutingActions(declared)
@@ -308,14 +407,17 @@ async function provisionRoutingRules(
 			continue
 		}
 
-		const created = await api.createEmailRoutingRule(zone.id, {
-			name: `devflare: ${address}`,
-			enabled: declared.enabled ?? true,
-			priority: index + 1,
-			matchers: [{ type: 'literal', field: 'to', value: address }],
-			actions
-		})
-		result.created.push(`Email rule ${declared.to} (zone ${zone.name})`)
+		const label = `Email rule ${declared.to} (zone ${zone.name})`
+		const created = await attributeTo(label, () =>
+			api.createEmailRoutingRule(zone.id, {
+				name: `devflare: ${address}`,
+				enabled: declared.enabled ?? true,
+				priority,
+				matchers: [{ type: 'literal', field: 'to', value: address }],
+				actions
+			})
+		)
+		result.created.push(label)
 
 		// → KEY: the map learns what THIS pass created. Without it, two declarations of one address —
 		//   which differing case makes easy to write by accident — each miss the live list and create a
@@ -335,24 +437,27 @@ async function provisionCatchAll(
 	result: ZoneProvisionResult
 ): Promise<void> {
 	const actions = toRoutingActions(declared)
-	const live = await api.getEmailRoutingCatchAll(zone.id)
+	const label = `Email catch-all (zone ${zone.name})`
+	const live = await attributeTo(label, () => api.getEmailRoutingCatchAll(zone.id))
 
 	// → GOTCHA: `enabled` is half the state, and the writer below always sets it — so comparing only
 	//   the actions would skip a catch-all that says the right thing while switched OFF, and report it
 	//   as correct. Cloudflare's own default on a freshly enabled zone is exactly that (drop, disabled),
 	//   so the very first deploy of `catchAll: { drop: true }` hits it.
 	if (live.enabled === true && sameActions(live.actions ?? [], actions)) {
-		result.existing.push(`Email catch-all (zone ${zone.name})`)
+		result.existing.push(label)
 		return
 	}
 
-	await api.setEmailRoutingCatchAll(zone.id, {
-		name: 'devflare: catch-all',
-		enabled: true,
-		matchers: [{ type: 'all' }],
-		actions
-	})
-	result.created.push(`Email catch-all (zone ${zone.name}) — set to ${actions[0]?.type}`)
+	await attributeTo(label, () =>
+		api.setEmailRoutingCatchAll(zone.id, {
+			name: 'devflare: catch-all',
+			enabled: true,
+			matchers: [{ type: 'all' }],
+			actions
+		})
+	)
+	result.created.push(`${label} — set to ${actions[0]?.type}`)
 }
 
 /**
@@ -545,7 +650,9 @@ async function provisionDnsRecords(
 }
 
 /**
- * @description Reconcile every declared domain's zone-scoped resources against Cloudflare.
+ * @description Reconcile every declared domain's zone-scoped resources against Cloudflare — all of
+ * them except the Email Routing routes whose action is `worker`, which `provisionWorkerEmailRoutes`
+ * reconciles after the upload.
  *
  * @param zones - the config's `zones` namespace. An empty or absent one does no work and makes no calls.
  * @param accountId - the account whose zones to search.
@@ -582,6 +689,67 @@ export async function provisionZoneResources(
 
 		if (declared.dns) {
 			await provisionDnsRecords(zone, declared.dns, api, result)
+		}
+	}
+}
+
+/**
+ * @description Whether any declared domain routes mail to a Worker, i.e. whether a deploy owes the
+ * after-upload pass at all.
+ *
+ * @param zones - the config's `zones` namespace.
+ * @returns true when some rule or catch-all declares a `worker` action.
+ */
+export function hasWorkerEmailRoutes(zones: DevflareConfig['zones']): boolean {
+	return Object.values(zones ?? {}).some(({ emailRouting }) => {
+		if (!emailRouting) return false
+		const workerRule = (emailRouting.rules ?? []).some(isWorkerTargeted)
+		return (
+			workerRule || (emailRouting.catchAll !== undefined && isWorkerTargeted(emailRouting.catchAll))
+		)
+	})
+}
+
+/**
+ * @description Reconcile the Email Routing routes whose action is `worker` — per-address rules and
+ * the catch-all — once the Worker they name exists.
+ *
+ * @param zones - the config's `zones` namespace; domains with no worker route make no calls.
+ * @param accountId - the account whose zones to search.
+ * @param api - the injected Cloudflare calls; dry-run passes stubs for every mutation.
+ * @param result - the caller's accumulator, appended to IN PLACE so a throw still reports progress.
+ * @throws {EmailRouteError} naming the route that could not be read or written.
+ *
+ * → KEY: call it only AFTER a proven upload. Cloudflare refuses a route naming a Worker that does not
+ *   exist (`2016: Workers Script Info not found`), which is the first deploy of any app routing mail
+ *   to itself. Everything such a route depends on — routing enabled, the zone's other rules — was
+ *   reconciled in preparation by `provisionZoneResources`, so this pass only reads and writes routes.
+ * → NOTE: same reconciliation as before the split: rules by address, the catch-all by
+ *   enabled+actions, nothing ever deleted, so a second deploy reports every route as existing.
+ */
+export async function provisionWorkerEmailRoutes(
+	zones: DevflareConfig['zones'],
+	accountId: string,
+	api: ZoneProvisionApi,
+	result: ZoneProvisionResult
+): Promise<void> {
+	for (const [domain, declared] of Object.entries(zones ?? {})) {
+		const routing = declared.emailRouting
+		if (!routing) continue
+
+		const rules = prioritise(routing.rules ?? []).filter((rule) => isWorkerTargeted(rule.declared))
+		const catchAll =
+			routing.catchAll && isWorkerTargeted(routing.catchAll) ? routing.catchAll : undefined
+		if (rules.length === 0 && !catchAll) continue
+
+		const zone = await attributeTo(`Email routing for ${domain}`, () =>
+			api.resolveZone(domain, accountId)
+		)
+
+		await provisionRoutingRules(zone, rules, api, result)
+
+		if (catchAll) {
+			await provisionCatchAll(zone, catchAll, api, result)
 		}
 	}
 }
