@@ -32,13 +32,18 @@
 	  yet (`2016: Workers Script Info not found`), so a config routing mail to
 	  its OWN worker could never succeed on its first deploy into an account. All
 	  worker routes wait, not only self-targeted ones: the rule is one predicate
-	  rather than a name comparison, and waiting costs nothing when the Worker
-	  already exists.
+	  rather than a name comparison. The cost is that a route to ANOTHER Worker
+	  that does not exist (a typo, or one never deployed) now fails after this
+	  Worker has shipped rather than before.
+	→ GOTCHA: even after the upload, Email Routing may not see the new Worker at
+	  once. Only a write answered with 2016 is retried, a few times and seconds
+	  apart; whether that window is long enough is not measured.
 	→ NOTE: rules are reconciled by ADDRESS and records by TYPE+NAME+CONTENT, so
 	  deploying twice is a no-op rather than a pile of duplicates. Nothing is ever
 	  DELETED — a zone always carries rules and records this config never mentioned.
 */
 
+import { CloudflareAPIError } from '../cloudflare/api'
 import type { DestinationAddress } from '../cloudflare/email-addresses'
 import type {
 	DnsRecord,
@@ -110,22 +115,45 @@ export class ZoneProvisionError extends Error {
  * Raised when an Email Routing route could not be read or written, naming the route.
  *
  * The bare Cloudflare error names an endpoint (`PUT …/rules/catch_all`), not the address whose mail
- * is now going nowhere. That matters most after the upload: the Worker is already live there, and
- * the deploy command has to tell the operator exactly which route is missing.
+ * is affected. That matters most after the upload: the Worker is already live there, and the
+ * deploy command has to say which route failed, whether it was only READ (so nothing about it
+ * changed) or WRITTEN (so it is not what the config declares), and which Worker it hands mail to.
  */
 export class EmailRouteError extends Error {
 	override name = 'EmailRouteError'
+	/** The route in the same words the created/existing labels use, e.g. `Email catch-all (zone example.com)`. */
+	readonly route: string
+	/** `read` when only a lookup failed, so this deploy changed nothing about the route; `write` otherwise. */
+	readonly operation: 'read' | 'write'
+	/** The Worker the declared route hands mail to, when it is a `worker` route. */
+	readonly worker?: string
 
 	/**
-	 * @param route - the route in the same words the created/existing labels use, e.g. `Email catch-all (zone example.com)`.
+	 * @param failed - which route, what was being done to it, and the Worker it targets.
 	 * @param cause - what Cloudflare (or the lookup before it) actually said.
 	 */
 	constructor(
-		readonly route: string,
+		failed: { route: string; operation: 'read' | 'write'; worker?: string },
 		cause: unknown
 	) {
-		super(`${route}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+		super(`${failed.route}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+		this.route = failed.route
+		this.operation = failed.operation
+		if (failed.worker !== undefined) this.worker = failed.worker
 	}
+}
+
+/** The Cloudflare error code Email Routing answers for a route naming a Worker it cannot find. */
+export const WORKER_SCRIPT_NOT_FOUND = 2016
+
+/** How the after-upload pass waits out a Worker Email Routing cannot see yet. */
+export interface WorkerRouteRetryOptions {
+	/** Retries after the first attempt, each only for a 2016 answer. Defaults to 3. */
+	retries?: number
+	/** Milliseconds between attempts. Defaults to 3000. */
+	delayMs?: number
+	/** The wait itself, injectable so tests do not sleep. */
+	sleep?: (ms: number) => Promise<void>
 }
 
 /** A domain's `emailRouting` block, as declared. */
@@ -232,16 +260,78 @@ function ruleAddress(rule: EmailRoutingRule): string | null {
 /**
  * @description Run one Cloudflare call for a route, and name that route if it fails.
  *
- * @param route - the route in the words the created/existing labels use.
+ * @param failed - the route in the words the created/existing labels use, whether the call reads or
+ *   writes it, and the Worker it targets when it is a `worker` route.
  * @param call - the read or write to make.
  * @returns whatever the call returned.
  * @throws {EmailRouteError} wrapping the call's own error as its `cause`.
  */
-async function attributeTo<T>(route: string, call: () => Promise<T>): Promise<T> {
+async function attributeTo<T>(
+	failed: ConstructorParameters<typeof EmailRouteError>[0],
+	call: () => Promise<T>
+): Promise<T> {
 	try {
 		return await call()
 	} catch (error) {
-		throw new EmailRouteError(route, error)
+		throw new EmailRouteError(failed, error)
+	}
+}
+
+/** Whether Cloudflare answered that it cannot find the Worker a route names. */
+function isWorkerScriptNotFound(error: unknown): boolean {
+	return (
+		error instanceof CloudflareAPIError &&
+		error.errors.some((entry) => entry.code === WORKER_SCRIPT_NOT_FOUND)
+	)
+}
+
+/**
+ * @description Repeat one write while Cloudflare answers 2016, up to `retries` more times.
+ *
+ * @param write - the write to attempt.
+ * @param options - how many retries and how far apart.
+ * @returns what the first successful attempt returned.
+ * @throws whatever the last attempt threw, or the first error that is not a 2016.
+ */
+async function retryWhileWorkerUnseen<T>(
+	write: () => Promise<T>,
+	options: WorkerRouteRetryOptions
+): Promise<T> {
+	const retries = options.retries ?? 3
+	const delayMs = options.delayMs ?? 3000
+	const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)))
+
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await write()
+		} catch (error) {
+			if (attempt >= retries || !isWorkerScriptNotFound(error)) throw error
+			await sleep(delayMs)
+		}
+	}
+}
+
+/**
+ * @description The API with its two Worker-route writes retried on 2016, everything else untouched.
+ *
+ * @param api - the injected Cloudflare calls, dry-run stubs included.
+ * @param options - how many retries and how far apart.
+ * @returns a copy of `api` for the after-upload pass.
+ *
+ * → KEY: 2016 ONLY. Any other answer is a real failure and must surface at once; retrying it would
+ *   only delay the message. And a Worker that genuinely does not exist (a typo) costs the retries
+ *   before failing, which is the price of not knowing how long Email Routing takes to see a new one.
+ */
+function withWorkerRouteRetry(
+	api: ZoneProvisionApi,
+	options: WorkerRouteRetryOptions
+): ZoneProvisionApi {
+	return {
+		...api,
+		createEmailRoutingRule: (zoneId, rule) =>
+			retryWhileWorkerUnseen(() => api.createEmailRoutingRule(zoneId, rule), options),
+		setEmailRoutingCatchAll: (zoneId, rule) =>
+			retryWhileWorkerUnseen(() => api.setEmailRoutingCatchAll(zoneId, rule), options)
 	}
 }
 
@@ -378,8 +468,9 @@ async function provisionRoutingRules(
 ): Promise<void> {
 	if (declaredRules.length === 0) return
 
-	const live = await attributeTo(`Email rules (zone ${zone.name})`, () =>
-		api.listEmailRoutingRules(zone.id)
+	const live = await attributeTo(
+		{ route: `Email rules (zone ${zone.name})`, operation: 'read' },
+		() => api.listEmailRoutingRules(zone.id)
 	)
 	const claimed = new Map(
 		live.flatMap((rule) => {
@@ -408,14 +499,16 @@ async function provisionRoutingRules(
 		}
 
 		const label = `Email rule ${declared.to} (zone ${zone.name})`
-		const created = await attributeTo(label, () =>
-			api.createEmailRoutingRule(zone.id, {
-				name: `devflare: ${address}`,
-				enabled: declared.enabled ?? true,
-				priority,
-				matchers: [{ type: 'literal', field: 'to', value: address }],
-				actions
-			})
+		const created = await attributeTo(
+			{ route: label, operation: 'write', worker: declared.worker },
+			() =>
+				api.createEmailRoutingRule(zone.id, {
+					name: `devflare: ${address}`,
+					enabled: declared.enabled ?? true,
+					priority,
+					matchers: [{ type: 'literal', field: 'to', value: address }],
+					actions
+				})
 		)
 		result.created.push(label)
 
@@ -438,7 +531,9 @@ async function provisionCatchAll(
 ): Promise<void> {
 	const actions = toRoutingActions(declared)
 	const label = `Email catch-all (zone ${zone.name})`
-	const live = await attributeTo(label, () => api.getEmailRoutingCatchAll(zone.id))
+	const live = await attributeTo({ route: label, operation: 'read', worker: declared.worker }, () =>
+		api.getEmailRoutingCatchAll(zone.id)
+	)
 
 	// → GOTCHA: `enabled` is half the state, and the writer below always sets it — so comparing only
 	//   the actions would skip a catch-all that says the right thing while switched OFF, and report it
@@ -449,7 +544,7 @@ async function provisionCatchAll(
 		return
 	}
 
-	await attributeTo(label, () =>
+	await attributeTo({ route: label, operation: 'write', worker: declared.worker }, () =>
 		api.setEmailRoutingCatchAll(zone.id, {
 			name: 'devflare: catch-all',
 			enabled: true,
@@ -694,19 +789,24 @@ export async function provisionZoneResources(
 }
 
 /**
- * @description Whether any declared domain routes mail to a Worker, i.e. whether a deploy owes the
- * after-upload pass at all.
+ * @description Name every Email Routing route that hands mail to a Worker, without asking Cloudflare —
+ * which is what a deploy that stops before the after-upload pass must tell its operator was NOT set.
  *
  * @param zones - the config's `zones` namespace.
- * @returns true when some rule or catch-all declares a `worker` action.
+ * @returns one label per route, in declaration order, e.g. `Email catch-all for example.com → Worker api`.
+ *   Empty when no route targets a Worker, so its length also answers whether the pass is owed.
  */
-export function hasWorkerEmailRoutes(zones: DevflareConfig['zones']): boolean {
-	return Object.values(zones ?? {}).some(({ emailRouting }) => {
-		if (!emailRouting) return false
-		const workerRule = (emailRouting.rules ?? []).some(isWorkerTargeted)
-		return (
-			workerRule || (emailRouting.catchAll !== undefined && isWorkerTargeted(emailRouting.catchAll))
-		)
+export function describeWorkerEmailRoutes(zones: DevflareConfig['zones']): string[] {
+	return Object.entries(zones ?? {}).flatMap(([domain, { emailRouting }]) => {
+		if (!emailRouting) return []
+
+		const rules = (emailRouting.rules ?? [])
+			.filter(isWorkerTargeted)
+			.map((rule) => `Email rule ${rule.to} → Worker ${rule.worker}`)
+		const catchAll = emailRouting.catchAll
+		return catchAll && isWorkerTargeted(catchAll)
+			? [...rules, `Email catch-all for ${domain} → Worker ${catchAll.worker}`]
+			: rules
 	})
 }
 
@@ -718,6 +818,7 @@ export function hasWorkerEmailRoutes(zones: DevflareConfig['zones']): boolean {
  * @param accountId - the account whose zones to search.
  * @param api - the injected Cloudflare calls; dry-run passes stubs for every mutation.
  * @param result - the caller's accumulator, appended to IN PLACE so a throw still reports progress.
+ * @param retry - how long to wait out a Worker Email Routing cannot see yet (2016 only).
  * @throws {EmailRouteError} naming the route that could not be read or written.
  *
  * → KEY: call it only AFTER a proven upload. Cloudflare refuses a route naming a Worker that does not
@@ -731,8 +832,11 @@ export async function provisionWorkerEmailRoutes(
 	zones: DevflareConfig['zones'],
 	accountId: string,
 	api: ZoneProvisionApi,
-	result: ZoneProvisionResult
+	result: ZoneProvisionResult,
+	retry: WorkerRouteRetryOptions = {}
 ): Promise<void> {
+	const retrying = withWorkerRouteRetry(api, retry)
+
 	for (const [domain, declared] of Object.entries(zones ?? {})) {
 		const routing = declared.emailRouting
 		if (!routing) continue
@@ -742,14 +846,15 @@ export async function provisionWorkerEmailRoutes(
 			routing.catchAll && isWorkerTargeted(routing.catchAll) ? routing.catchAll : undefined
 		if (rules.length === 0 && !catchAll) continue
 
-		const zone = await attributeTo(`Email routing for ${domain}`, () =>
-			api.resolveZone(domain, accountId)
+		const zone = await attributeTo(
+			{ route: `Email routing for ${domain}`, operation: 'read' },
+			() => api.resolveZone(domain, accountId)
 		)
 
-		await provisionRoutingRules(zone, rules, api, result)
+		await provisionRoutingRules(zone, rules, retrying, result)
 
 		if (catchAll) {
-			await provisionCatchAll(zone, catchAll, api, result)
+			await provisionCatchAll(zone, catchAll, retrying, result)
 		}
 	}
 }
