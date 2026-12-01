@@ -13,7 +13,7 @@ import {
 	prepareConfigResourcesForDeploy
 } from '../../config'
 import { stringifyConfig } from '../../config/compiler'
-import { ZoneProvisionError } from '../../config/deploy-zones'
+import { ZoneProvisionError, type ZoneProvisionResult } from '../../config/deploy-zones'
 import { resolveConfigEnvVarsForEnvironment } from '../../config/env-vars-for-environment'
 import { generatedDir } from '../../utils/generated-dir'
 import { getDependencies } from '../dependencies'
@@ -33,6 +33,7 @@ import {
 } from '../preview'
 import { createCliTheme, dim, green, logLine, yellow, yellowBold } from '../ui'
 import { prepareBuildArtifacts } from './build-artifacts'
+import { describeAfterUploadRoutingFailure, describeRoutesNotSet } from './deploy/after-upload'
 import { inferRecordSource, writeDeployResultMetadata } from './deploy/metadata'
 import {
 	prepareDeployConfig,
@@ -172,6 +173,10 @@ export async function runDeployCommand(
 						dim('Resolved view (would-create placeholders for missing resources):', theme)
 					)
 					logLine(logger, stringifyConfig(resolvedWranglerConfig))
+					// The routes a real deploy writes only after the upload. Describe-only preparation bound
+					// this step to its stubbed API, so running it here reads live state and writes nothing.
+					const afterUpload: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+					await describeResult.afterUpload?.provision(afterUpload)
 					const wouldCreate = [
 						...describeResult.created.kv.map((n) => `KV: ${n}`),
 						...describeResult.created.d1.map((n) => `D1: ${n}`),
@@ -183,7 +188,8 @@ export async function runDeployCommand(
 						// this list — both are resolve-only, so they can never appear in `created` and the omission
 						// was invisible; included now so the next resolve-only family does not inherit the gap.
 						...describeResult.created.zones,
-						...describeResult.created.subscriptions
+						...describeResult.created.subscriptions,
+						...afterUpload.created.map((label) => `${label} — after the upload`)
 					]
 					if (wouldCreate.length > 0) {
 						logLine(logger, dim(`Would create:\n  - ${wouldCreate.join('\n  - ')}`, theme))
@@ -422,13 +428,57 @@ export async function runDeployCommand(
 				})
 			}
 
+			// → KEY: Email Routing to a Worker waits for the upload, because Cloudflare refuses a route
+			//   naming a Worker that does not exist yet. `runAfterUpload` is called once the upload is
+			//   PROVEN — after the traffic split for a percentage rollout, or before refusing a reused
+			//   live version, since the Worker exists there too — and every exit that stops short of it
+			//   names the routes it left unset (`routesNotSet`). A version-only upload runs it as well:
+			//   the script exists once any version is uploaded, and preparation has already reconciled
+			//   the zone's other routes. A preview has no zone work, so no step at all.
+			const afterUpload = prepared.deployResources.afterUpload
+			let afterUploadSettled = false
+			const routesNotSet = (reason: string): string =>
+				describeRoutesNotSet(afterUploadSettled ? [] : afterUpload?.routes, reason)
+			const runAfterUpload = async (): Promise<CliResult | undefined> => {
+				if (!afterUpload || afterUploadSettled) return undefined
+				afterUploadSettled = true
+
+				const routed: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+				logLine(logger, dim('Pointing Email Routing at the uploaded Worker…', theme))
+				try {
+					await afterUpload.provision(routed)
+				} catch (error) {
+					const failure = describeAfterUploadRoutingFailure({
+						workerName: prepared.config.name,
+						versionId: resolvedVersionId,
+						error,
+						progress: routed
+					})
+					await persistDeployMetadata({ status: 'failure', exitCode: 1, error: failure })
+					logger.error(failure)
+					return { exitCode: 1, output: structuredOutput }
+				}
+
+				if (routed.created.length > 0) {
+					logLine(logger, `Provisioned after the upload: ${routed.created.join(', ')}`)
+				}
+				if (routed.existing.length > 0) {
+					logLine(logger, `Reused after the upload: ${routed.existing.join(', ')}`)
+				}
+				for (const warning of routed.warnings) {
+					logger.warn(warning)
+				}
+				return undefined
+			}
+
 			if (deployProc.exitCode !== 0) {
+				const notSet = routesNotSet('the upload failed')
 				await persistDeployMetadata({
 					status: 'failure',
 					exitCode: 1,
-					error: deployProc.stderr || deployProc.stdout || 'Wrangler deploy failed'
+					error: `${deployProc.stderr || deployProc.stdout || 'Wrangler deploy failed'}${notSet}`
 				})
-				logger.error('Deployment failed')
+				logger.error(`Deployment failed${notSet ? `.${notSet}` : ''}`)
 				return { exitCode: 1, output: structuredOutput }
 			}
 
@@ -547,6 +597,12 @@ export async function runDeployCommand(
 					verificationNote = reuseMessage
 
 					if (requireFreshProductionDeployment) {
+						// The Worker exists — the live version proves it — so its Email Routing is set
+						// BEFORE refusing. Otherwise a deploy that only added a worker rule (which changes
+						// nothing Wrangler uploads, so the version is always reused) could never set it.
+						const routingFailure = await runAfterUpload()
+						if (routingFailure) return routingFailure
+
 						await persistDeployMetadata({
 							status: 'failure',
 							exitCode: 1,
@@ -601,9 +657,11 @@ export async function runDeployCommand(
 				})
 				// A percentage rollout leaves traffic un-split as well as unproven,
 				// so it owes the operator the extra half of the story.
-				const failure = usePercentageRollout
-					? `${evidence} The ${rolloutPercentage}% gradual rollout was not started; re-run \`devflare deploy --prod --percentage ${rolloutPercentage}\`, or split traffic manually with \`wrangler versions deploy\`.`
-					: evidence
+				const failure = `${
+					usePercentageRollout
+						? `${evidence} The ${rolloutPercentage}% gradual rollout was not started; re-run \`devflare deploy --prod --percentage ${rolloutPercentage}\`, or split traffic manually with \`wrangler versions deploy\`.`
+						: evidence
+				}${routesNotSet('no upload could be proven')}`
 				await persistDeployMetadata({
 					status: 'failure',
 					exitCode: 1,
@@ -630,13 +688,14 @@ export async function runDeployCommand(
 				resolvedAccountId = await ensureResolvedAccountId()
 
 				if (!resolvedAccountId) {
+					const notSet = routesNotSet('the upload could not be verified')
 					await persistDeployMetadata({
 						status: 'failure',
 						exitCode: 1,
-						error: 'Devflare could not resolve a Cloudflare account id.'
+						error: `Devflare could not resolve a Cloudflare account id.${notSet}`
 					})
 					logger.error(
-						'Deployment verification failed: Devflare could not resolve a Cloudflare account id. Pass cloudflare-account-id to the action or set accountId in devflare.config.ts.'
+						`Deployment verification failed: Devflare could not resolve a Cloudflare account id. Pass cloudflare-account-id to the action or set accountId in devflare.config.ts.${notSet}`
 					)
 					return { exitCode: 1, output: structuredOutput }
 				}
@@ -657,7 +716,9 @@ export async function runDeployCommand(
 						theme
 					})
 				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error)
+					const message = `${error instanceof Error ? error.message : String(error)}${routesNotSet(
+						'the upload could not be verified'
+					)}`
 					await persistDeployMetadata({
 						status: 'failure',
 						exitCode: 1,
@@ -702,11 +763,13 @@ export async function runDeployCommand(
 				)
 
 				if (rolloutProc.exitCode !== 0) {
-					const rolloutError = `The new Worker version ${resolvedVersionId} was uploaded, but \`wrangler versions deploy\` failed to route ${rolloutPercentage}% of production traffic to it. Re-run the rollout, or split traffic manually with \`wrangler versions deploy\`.`
+					const notSet = routesNotSet('the traffic split failed')
+					const rolloutError = `The new Worker version ${resolvedVersionId} was uploaded, but \`wrangler versions deploy\` failed to route ${rolloutPercentage}% of production traffic to it. Re-run the rollout, or split traffic manually with \`wrangler versions deploy\`.${notSet}`
+					const wranglerOutput = rolloutProc.stderr || rolloutProc.stdout
 					await persistDeployMetadata({
 						status: 'failure',
 						exitCode: 1,
-						error: rolloutProc.stderr || rolloutProc.stdout || rolloutError
+						error: wranglerOutput ? `${wranglerOutput}${notSet}` : rolloutError
 					})
 					logger.error(rolloutError)
 					return { exitCode: 1, output: structuredOutput }
@@ -716,6 +779,9 @@ export async function runDeployCommand(
 					`Routed ${rolloutPercentage}% of production traffic to version ${resolvedVersionId}`
 				)
 			}
+
+			const routingFailure = await runAfterUpload()
+			if (routingFailure) return routingFailure
 
 			if (resolvedAccountId) {
 				const previewRegistryScope = isBranchScopedPreviewDeployment

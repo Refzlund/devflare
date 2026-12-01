@@ -4,11 +4,11 @@ import {
 	DEVFLARE_RECORD_COMMENT,
 	provisionZoneResources,
 	qualifyRecordName,
-	type ZoneProvisionApi,
 	ZoneProvisionError,
 	type ZoneProvisionResult
 } from '../../../src/config/deploy-zones'
 import type { DevflareConfig } from '../../../src/config/schema'
+import { makeZoneApi, provision, provisionAfterUpload } from '../../helpers/zone-provision-api'
 
 /*
 	Two layers, and the second matters most.
@@ -21,69 +21,6 @@ import type { DevflareConfig } from '../../../src/config/schema'
 	the deploy path and not in the reconciler. Testing the reconciler alone would prove nothing about
 	either: both failure modes are a mutation reaching the live API because a caller did not stop it.
 */
-
-/** A zone lookup that answers for `example.com` and treats anything under it as a subdomain. */
-function zoneFor(domain: string) {
-	return {
-		id: 'zone_1',
-		name: 'example.com',
-		domain,
-		isSubdomain: domain !== 'example.com'
-	}
-}
-
-/** Every zone call as a mock, with read-only defaults a test can override per case. */
-function makeZoneApi(overrides: Partial<ZoneProvisionApi> = {}) {
-	return {
-		resolveZone: mock(async (domain: string) => zoneFor(domain)),
-		listDestinationAddresses: mock(async () => [
-			{
-				tag: 'da_1',
-				email: 'someone@example.net',
-				verified: '2026-01-01T00:00:00Z'
-			}
-		]),
-		createDestinationAddress: mock(async (_accountId: string, email: string) => ({ email })),
-		getEmailRoutingSettings: mock(async () => ({
-			enabled: true,
-			status: 'ready'
-		})),
-		enableEmailRouting: mock(async () => ({ enabled: true })),
-		listEmailRoutingRules: mock(async () => []),
-		createEmailRoutingRule: mock(async (_zoneId: string, rule) => rule),
-		getEmailRoutingCatchAll: mock(async () => ({
-			enabled: true,
-			matchers: [{ type: 'all' as const }],
-			actions: [{ type: 'drop' as const }]
-		})),
-		setEmailRoutingCatchAll: mock(async (_zoneId: string, rule) => rule),
-		listSendingDomains: mock(async () => [{ tag: 'sd_1', name: 'example.com', enabled: true }]),
-		createSendingDomain: mock(async (_zoneId: string, name: string) => ({
-			tag: 'sd_new',
-			name,
-			enabled: true
-		})),
-		getSendingDomainDnsStatus: mock(async () => ({ status: 'ready' as const })),
-		listDnsRecords: mock(async () => []),
-		createDnsRecord: mock(async (_zoneId: string, record) => record),
-		updateDnsRecord: mock(async (_zoneId: string, _recordId: string, record) => record),
-		...overrides
-	} satisfies ZoneProvisionApi
-}
-
-/** Run a pass and hand back the accumulator it filled, so a test reads one value. */
-async function provision(
-	zones: DevflareConfig['zones'],
-	api: ZoneProvisionApi
-): Promise<ZoneProvisionResult> {
-	const result: ZoneProvisionResult = {
-		created: [],
-		existing: [],
-		warnings: []
-	}
-	await provisionZoneResources(zones, 'acct_1', api, result)
-	return result
-}
 
 describe('qualifyRecordName — where a declared record actually lands', () => {
 	test('a relative name resolves against the domain it was declared under', () => {
@@ -112,11 +49,11 @@ describe('qualifyRecordName — where a declared record actually lands', () => {
 	})
 })
 
-describe('provisionZoneResources — Email Routing', () => {
+describe('Email Routing rules and the catch-all', () => {
 	test('creates a declared rule that is not there, matching Cloudflare shape', async () => {
 		const api = makeZoneApi()
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -155,7 +92,7 @@ describe('provisionZoneResources — Email Routing', () => {
 			])
 		})
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -191,7 +128,7 @@ describe('provisionZoneResources — Email Routing', () => {
 			])
 		})
 
-		const result = await provision(
+		const result = await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -213,7 +150,7 @@ describe('provisionZoneResources — Email Routing', () => {
 		// rejects this too; the runtime must not depend on that being the only guard.)
 		const api = makeZoneApi()
 
-		await provision(
+		await provisionAfterUpload(
 			{
 				'example.com': {
 					emailRouting: {
@@ -899,6 +836,26 @@ describe('the deploy path guards zone provisioning', () => {
 		expect(result.created.zones.length).toBeGreaterThan(0)
 	})
 
+	test('describeOnly hands back an after-upload step that PLANS the worker routes and writes nothing', async () => {
+		// `--dry-run` runs this step to list what a real deploy would set after the upload. It is bound
+		// to the stubbed API, so the worker rule shows up as a would-create while no write leaves.
+		// Mutant: binding the step to a fresh, unstubbed API instead of the stubbed object makes
+		// `createEmailRoutingRule` fire here.
+		const api = worstCaseApi()
+
+		const prepared = await prepareMaterializedConfigResourcesForDeploy(config, {
+			accountId: 'acct_1',
+			describeOnly: true,
+			cloudflare: api
+		})
+		const afterUpload: ZoneProvisionResult = { created: [], existing: [], warnings: [] }
+		await prepared.afterUpload?.provision(afterUpload)
+
+		expectNoMutation(api)
+		expect(api.listEmailRoutingRules).toHaveBeenCalledTimes(1)
+		expect(afterUpload.created).toEqual(['Email rule support@example.com (zone example.com)'])
+	})
+
 	test('a PREVIEW deploy provisions no zone resources, and does not even look', async () => {
 		// A rule or a record belongs to the whole domain and has no branch-scoped form, so a preview
 		// that provisioned them would redirect production mail from a feature branch and leave the
@@ -915,17 +872,24 @@ describe('the deploy path guards zone provisioning', () => {
 		expectNoMutation(api)
 		expect(api.resolveZone).not.toHaveBeenCalled()
 		expect(result.created.zones).toEqual([])
+		// Nor anything left for after the upload.
+		expect(result.afterUpload).toBeUndefined()
 	})
 
 	test('a real deploy DOES perform them, so both guards above are measuring something', async () => {
 		// The control for both. Same config, same mocks, neither guard engaged.
 		const api = worstCaseApi()
 
-		await prepareMaterializedConfigResourcesForDeploy(config, {
+		const prepared = await prepareMaterializedConfigResourcesForDeploy(config, {
 			accountId: 'acct_1',
 			cloudflare: api
 		})
 
+		// The declared rule routes to a Worker, so preparation leaves it for after the upload…
+		expect(api.createEmailRoutingRule).not.toHaveBeenCalled()
+		await prepared.afterUpload?.provision({ created: [], existing: [], warnings: [] })
+
+		// …and the step it hands back writes it.
 		expect(api.enableEmailRouting).toHaveBeenCalledTimes(1)
 		expect(api.createEmailRoutingRule).toHaveBeenCalledTimes(1)
 		expect(api.setEmailRoutingCatchAll).toHaveBeenCalledTimes(1)

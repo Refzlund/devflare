@@ -3470,6 +3470,8 @@ The key is a domain rather than a zone id, because a domain is what an author kn
 
 Rules reconcile on the address they claim and records on their type and name, so deploying twice is a no-op rather than a pile of duplicates. Nothing is ever deleted: a zone almost always carries rules and records this config never mentioned.
 
+Zone work runs at two points of a deploy. Sending onboarding, enabling routing, destination addresses, `forward` and `drop` rules and catch-alls, and DNS are reconciled before Wrangler uploads, after the account resources, so a config error fails before any zone is touched. A rule or catch-all whose action is `worker` waits until the upload has succeeded, because Cloudflare refuses a route naming a Worker that does not exist yet — which is exactly the first deploy of a Worker that routes mail to itself. A write Cloudflare answers with that error (code 2016) is retried three times, a few seconds apart, in case Email Routing has not seen the new Worker yet. If the upload fails or cannot be proven, those routes are not attempted and the failure names them; if one of them fails after a good upload, the deploy fails and says the Worker was uploaded, which route was not set, and which Worker it hands mail to. A gradual rollout sets them after its traffic split. One cost: a route to a different Worker that does not exist now fails after this Worker has shipped, not before.
+
 `emailSending` and `emailRouting` are different Cloudflare products that happen to share a zone. Routing is inbound — what happens to mail arriving for the domain. Sending is outbound — whether a `send_email` binding may send from an address here. A domain that does both is onboarded to both, separately, and a subdomain gets its own DKIM key rather than inheriting the apex one. Sending readiness is reported rather than waited on: Cloudflare writes the records at onboarding and they take minutes to propagate, so a deploy that failed on them would fail one that did everything right.
 
 ##### Reference table
@@ -3477,8 +3479,8 @@ Rules reconcile on the address they claim and records on their type and name, so
 | Declared | What a deploy does | What it will not do |
 | --- | --- | --- |
 | `emailSending` | Checks the domain is onboarded and able to send, and reports its DNS readiness. | Onboard it without `enable: true` — it fails and names the fix instead. |
-| `emailRouting.rules` | Creates any rule whose address is not already claimed. | Rewrite one that exists and points elsewhere — it reports the difference instead. |
-| `emailRouting.catchAll` | Sets it, but only when it differs from what is live. | Touch it at all when the key is omitted. |
+| `emailRouting.rules` | Creates any rule whose address is not already claimed — a `worker` rule only after the upload. | Rewrite one that exists and points elsewhere — it reports the difference instead. |
+| `emailRouting.catchAll` | Sets it, but only when it differs from what is live — a `worker` catch-all only after the upload. | Touch it at all when the key is omitted. |
 | `emailRouting.enable` | Turns Email Routing on for the zone. | Turn it on without this — a zone with routing off fails the deploy instead. |
 | `dns` | Creates a missing record, and rewrites one that drifted in content, TTL or MX priority. | Guess which record it owns when several already share that type and name. |
 
@@ -3500,7 +3502,7 @@ Rules reconcile on the address they claim and records on their type and name, so
 
 > **Note — `--dry-run` reads the live zone but changes nothing in it**
 >
-> Every zone mutation is substituted in describe-only mode, enabling included, while the reads still happen for real — so the plan reflects the actual mix of what exists and what does not, without a single write. Preview-scoped deploys have no zone resources at all: a rule or a record is shared by the whole domain and would outlive the branch that created it.
+> Every zone mutation is substituted in describe-only mode, enabling included, while the reads still happen for real — so the plan reflects the actual mix of what exists and what does not, without a single write. Routes to a Worker are listed with the rest, marked as after the upload. Preview-scoped deploys have no zone resources at all: a rule or a record is shared by the whole domain and would outlive the branch that created it.
 
 ##### Example — Email routing and DNS as authored config
 
