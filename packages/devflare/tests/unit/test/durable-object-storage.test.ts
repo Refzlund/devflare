@@ -63,6 +63,15 @@ describe('sqliteDurableObjectClassNames', () => {
 		).toEqual(new Set(['Room']))
 	})
 
+	test('a class introduced again keeps its first backend, as a deployed class does', () => {
+		expect(
+			sqliteDurableObjectClassNames([{ new_classes: ['Room'] }, { new_sqlite_classes: ['Room'] }])
+		).toEqual(new Set())
+		expect(
+			sqliteDurableObjectClassNames([{ new_sqlite_classes: ['Room'] }, { new_classes: ['Room'] }])
+		).toEqual(new Set(['Room']))
+	})
+
 	test('a rename or deletion of a class nothing introduced is ignored rather than thrown', () => {
 		expect(
 			sqliteDurableObjectClassNames([
