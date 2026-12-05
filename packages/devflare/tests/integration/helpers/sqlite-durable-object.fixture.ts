@@ -4,7 +4,11 @@
 // =============================================================================
 // Four classes, one module. Each answers the same storage probe, so a test can
 // read, per class, whether `ctx.storage.sql` and `ctx.storage.transactionSync`
-// work, and whether a throwing transaction rolls back.
+// work, whether a throwing transaction rolls back, and whether the key-value
+// API still works on the same storage.
+//
+// → NOTE: `transactionSync` alone works on a key-value namespace too; only SQL
+//   is hidden there. `committed` and `rolledBack` are what grade a transaction.
 //
 //   SqlStore   — `new_sqlite_classes`, extends DurableObject (native RPC)
 //   PlainStore — `new_sqlite_classes`, a plain class (createTestContext runs it
@@ -26,6 +30,8 @@ export interface StorageProbe {
 	committed: ProbeOutcome
 	/** Rows after a `transactionSync` that inserted, then threw. */
 	rolledBack: ProbeOutcome
+	/** The key-value API on the same storage: a value put, then read back. */
+	keyValue: ProbeOutcome
 }
 
 /** The four Durable Object bindings, and the class each serves. */
@@ -84,30 +90,41 @@ function probeStorage(storage) {
 	}
 }
 
+async function probeStorageWithKeyValue(storage) {
+	const probe = probeStorage(storage)
+	try {
+		await storage.put('greeting', 'hello')
+		probe.keyValue = { ok: true, value: await storage.get('greeting') }
+	} catch (error) {
+		probe.keyValue = { ok: false, error: String(error && error.message ? error.message : error) }
+	}
+	return probe
+}
+
 export class SqlStore extends DurableObject {
 	probe() {
-		return probeStorage(this.ctx.storage)
+		return probeStorageWithKeyValue(this.ctx.storage)
 	}
 	async fetch() {
-		return Response.json(this.probe())
+		return Response.json(await this.probe())
 	}
 }
 
 export class Hall extends DurableObject {
 	probe() {
-		return probeStorage(this.ctx.storage)
+		return probeStorageWithKeyValue(this.ctx.storage)
 	}
 	async fetch() {
-		return Response.json(this.probe())
+		return Response.json(await this.probe())
 	}
 }
 
 export class KvStore extends DurableObject {
 	probe() {
-		return probeStorage(this.ctx.storage)
+		return probeStorageWithKeyValue(this.ctx.storage)
 	}
 	async fetch() {
-		return Response.json(this.probe())
+		return Response.json(await this.probe())
 	}
 }
 
@@ -116,10 +133,10 @@ export class PlainStore {
 		this.storage = state.storage
 	}
 	probe() {
-		return probeStorage(this.storage)
+		return probeStorageWithKeyValue(this.storage)
 	}
 	async fetch() {
-		return Response.json(this.probe())
+		return Response.json(await this.probe())
 	}
 }
 `.trim()
@@ -129,5 +146,6 @@ export const SQLITE_BACKED_PROBE = {
 	sql: { ok: true, value: 1 },
 	transactionSync: { ok: true, value: 'committed' },
 	committed: { ok: true, value: 2 },
-	rolledBack: { ok: true, value: 0 }
+	rolledBack: { ok: true, value: 0 },
+	keyValue: { ok: true, value: 'hello' }
 } satisfies StorageProbe

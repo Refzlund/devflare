@@ -19,11 +19,15 @@
 	  `new_sqlite_classes` — Miniflare's own order
 	  (`getDurableObjectClassNameToUseSQLiteMap`), which is private to it. A
 	  renamed SQLite class keeps SQL under its new name, as it does once deployed.
-	→ NOTE: unlike Miniflare, an inconsistent migration list (renaming or
-	  deleting a class no earlier migration introduced) does not throw here.
-	  Such a config booted locally before this module existed, and Cloudflare is
-	  the validator that refuses it at deploy; the class it names is simply not
-	  SQLite-backed locally.
+	→ NOTE: unlike Miniflare, an inconsistent migration list does not throw
+	  here. Such a config booted locally before this module existed, and
+	  Cloudflare is the validator that refuses it at deploy. Locally:
+	  - renaming or deleting a class no earlier migration introduced changes
+	    nothing, so the class it names is not SQLite-backed;
+	  - introducing a class that already exists keeps its FIRST backend. A class
+	    deployed as key-value stays key-value whatever a later migration says
+	    (the backend is fixed when a class is introduced), so tests see what
+	    production does, rather than SQL that fails at deploy.
 */
 
 import type { DevflareConfig } from '../config'
@@ -64,6 +68,7 @@ export function sqliteDurableObjectClassNames(
 /**
  * Apply one migration to the storage backend known for each class, in
  * Miniflare's order: deletions, renames, `new_classes`, `new_sqlite_classes`.
+ * A class introduced again keeps the backend it was first introduced with.
  *
  * Side effect: mutates `useSqliteByClassName`.
  *
@@ -84,12 +89,13 @@ function applyStorageMigration(
 		if (useSqlite !== undefined) useSqliteByClassName.set(to, useSqlite)
 	}
 
+	// A class that already exists keeps its backend; see the NOTE above.
 	for (const newClass of migration.new_classes ?? []) {
-		useSqliteByClassName.set(newClass, false)
+		if (!useSqliteByClassName.has(newClass)) useSqliteByClassName.set(newClass, false)
 	}
 
 	for (const newClass of migration.new_sqlite_classes ?? []) {
-		useSqliteByClassName.set(newClass, true)
+		if (!useSqliteByClassName.has(newClass)) useSqliteByClassName.set(newClass, true)
 	}
 }
 
