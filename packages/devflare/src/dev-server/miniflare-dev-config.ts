@@ -20,6 +20,10 @@ import {
 	type MiniflareDurableObjectContainerOption,
 	type PreparedLocalDurableObjectContainers
 } from '../test/durable-object-containers'
+import {
+	markSqliteDurableObjects,
+	sqliteDurableObjectClassNames
+} from '../test/durable-object-storage'
 import type { resolveServiceBindings } from '../test/resolve-service-bindings'
 import { generatedDir } from '../utils/generated-dir'
 import type { RouteDiscoveryResult } from '../worker-entry/routes'
@@ -338,22 +342,32 @@ export function buildMiniflareDevConfig(input: BuildMiniflareDevConfigInput): an
 	}
 
 	if (doResult) {
+		const sqliteClassNames = sqliteDurableObjectClassNames(loadedConfig.migrations)
+
 		for (const [bindingName, bundlePath] of doResult.bundles) {
 			const className = doResult.classes.get(bindingName)
 			if (!className) continue
 
 			const workerName = `do-${bindingName.toLowerCase()}`
+			const bindingClassNames = new Map([[bindingName, className]])
 
+			// The `do-<binding>` worker DEFINES the namespace, so its storage
+			// backend is chosen here; the gateway's and main worker's entries
+			// only point at it through `scriptName`.
 			const workerConfig = createWorkerConfig({
 				name: workerName,
 				scriptPath: bundlePath,
-				durableObjects: localContainers
-					? attachDurableObjectContainers(
-							{ [bindingName]: className },
-							new Map([[bindingName, className]]),
-							pickContainerFor(localContainers.containersByClassName, className)
-						)
-					: { [bindingName]: className },
+				durableObjects: markSqliteDurableObjects(
+					localContainers
+						? attachDurableObjectContainers(
+								{ [bindingName]: className },
+								bindingClassNames,
+								pickContainerFor(localContainers.containersByClassName, className)
+							)
+						: { [bindingName]: className },
+					bindingClassNames,
+					sqliteClassNames
+				),
 				serviceBindings: createServiceBindings(
 					browserBindingName
 						? {
