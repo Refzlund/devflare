@@ -269,6 +269,58 @@ describe('buildMiniflareDevConfig', () => {
 			expect(mfConfig).not.toHaveProperty('containerEngine')
 		})
 
+		test('turns on SQLite for the worker defining a new_sqlite_classes class, and only there', () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({
+					config: {
+						name: 'site-worker',
+						migrations: [
+							{ tag: 'v1', new_classes: ['Counter'], new_sqlite_classes: ['Room'] },
+							{ tag: 'v2', renamed_classes: [{ from: 'Room', to: 'Builder' }] }
+						]
+					},
+					doResult
+				})
+			)
+
+			const workerNamed = (name: string) =>
+				mfConfig.workers.find((worker: { name: string }) => worker.name === name)
+			expect(workerNamed('do-builder').durableObjects).toEqual({
+				BUILDER: { className: 'Builder', useSQLite: true }
+			})
+			expect(workerNamed('do-counter').durableObjects).toEqual({ COUNTER: 'Counter' })
+			// The gateway only points at the namespace; Miniflare reads the
+			// storage backend from the worker that defines it.
+			expect(mfConfig.workers[0].durableObjects.BUILDER).toEqual({
+				className: 'Builder',
+				scriptName: 'do-builder'
+			})
+		})
+
+		test('keeps a container-attached SQLite class in one entry carrying both', () => {
+			const mfConfig = buildMiniflareDevConfig(
+				buildBaseInput({
+					config: {
+						name: 'site-worker',
+						migrations: [{ tag: 'v1', new_sqlite_classes: ['Builder'] }]
+					},
+					doResult,
+					localContainers
+				})
+			)
+
+			const builderWorker = mfConfig.workers.find(
+				(worker: { name: string }) => worker.name === 'do-builder'
+			)
+			expect(builderWorker.durableObjects).toEqual({
+				BUILDER: {
+					className: 'Builder',
+					useSQLite: true,
+					container: { images: [{ name: 'base', image: 'devflare-dev/builder-base:1' }] }
+				}
+			})
+		})
+
 		test('refuses a container whose class no bundled Durable Object defines', () => {
 			expect(() =>
 				buildMiniflareDevConfig(

@@ -8734,6 +8734,7 @@ test('the counter object increments', async () => {
 - Use the real DO namespace in `env` whenever possible instead of a fake interface.
 - If the object is reached through a route or another worker, keep a worker-level test around as well.
 - Use cross-worker refs in config rather than loose string conventions so the test context can understand the relationship.
+- A class your migrations introduce through `new_sqlite_classes` runs `ctx.storage.sql` and `ctx.storage.transactionSync` in the test context and under `devflare dev`, as it does once deployed. Renames and deletions are applied first, so a renamed SQLite class keeps SQL; a `new_classes` class keeps its SQL hidden locally too.
 
 #### When to move beyond the default harness
 

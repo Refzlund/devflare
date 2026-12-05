@@ -6,6 +6,10 @@
 // referenced-durable-object-container*.test.ts. These cases grade what needs
 // no engine: `refuse` throws, `ignore` and a turned-off attach leave the
 // namespaces plain, and a referenced worker without containers is unaffected.
+//
+// The last block grades the other per-class storage choice a referenced host
+// makes: a class the referenced worker's migrations leave SQLite-backed is
+// hosted with `useSQLite`, through either path, with or without containers.
 // =============================================================================
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
@@ -76,10 +80,12 @@ function resolvedRef(config: DevflareConfig, configPath: string): RefResult {
  * is false, a durable_object container on `Builder`.
  *
  * @param withContainers - Whether the config declares the container.
+ * @param migrations - The builder's `migrations`; none when absent.
  * @returns The referencing project's directory and the builder's ref.
  */
 async function writeBuilder(
-	withContainers = true
+	withContainers = true,
+	migrations?: DevflareConfig['migrations']
 ): Promise<{ projectDir: string; ref: RefResult }> {
 	const projectDir = await mkdtemp(join(tmpdir(), 'devflare-ref-containers-'))
 	tempDirs.push(projectDir)
@@ -99,6 +105,7 @@ async function writeBuilder(
 		compatibilityDate: '2026-09-29',
 		files: { fetch: false, entrypoints: 'src/ep.*.ts', durableObjects: 'src/do.*.ts' },
 		bindings: { durableObjects: { BUILDER: 'Builder' } },
+		...(migrations && { migrations }),
 		...(withContainers && {
 			containers: [
 				{
@@ -267,5 +274,62 @@ describe('referenced durable_object containers through a cross-worker Durable Ob
 		await expect(resolveThroughDORef(projectDir, ref, 'refuse')).rejects.toThrow(
 			/Referenced worker "container-builder" declares durable_object containers/
 		)
+	})
+})
+
+describe('referenced SQLite-backed Durable Objects', () => {
+	const sqliteBuilder = [{ tag: 'v1', new_sqlite_classes: ['Builder'] }]
+
+	test('a service-bound worker hosts its new_sqlite_classes class with useSQLite', async () => {
+		const { projectDir, ref } = await writeBuilder(false, sqliteBuilder)
+
+		const result = await resolveThroughServiceBinding(projectDir, ref, 'ignore')
+		const host = result.workers.find(
+			(worker) => worker.name === 'container-builder-durable-objects'
+		)
+
+		expect(host?.durableObjects).toEqual({ BUILDER: { className: 'Builder', useSQLite: true } })
+	})
+
+	test('a cross-worker Durable Object ref hosts its class with useSQLite', async () => {
+		const { projectDir, ref } = await writeBuilder(false, sqliteBuilder)
+		const config = {
+			name: 'site',
+			compatibilityDate: '2026-09-29',
+			bindings: { durableObjects: { BUILDER: (ref as unknown as { BUILDER: unknown }).BUILDER } }
+		} as unknown as DevflareConfig
+
+		const result = await resolveDOBindings(config, projectDir)
+
+		expect(result.workers[0]?.durableObjects).toEqual({
+			BUILDER: { className: 'Builder', useSQLite: true }
+		})
+		// The referencing worker only points at the host; Miniflare reads the
+		// storage backend from the worker that defines the namespace.
+		expect(result.crossWorkerDOBindings).toEqual({
+			BUILDER: { className: 'Builder', scriptName: 'container-builder' }
+		})
+	})
+
+	test("the referenced worker's own migrations decide, so a new_classes class stays plain", async () => {
+		const { projectDir, ref } = await writeBuilder(false, [{ tag: 'v1', new_classes: ['Builder'] }])
+
+		const result = await resolveThroughServiceBinding(projectDir, ref, 'ignore')
+		const host = result.workers.find(
+			(worker) => worker.name === 'container-builder-durable-objects'
+		)
+
+		expect(host?.durableObjects).toEqual({ BUILDER: 'Builder' })
+	})
+
+	test('ignored containers leave a SQLite class with useSQLite and no container', async () => {
+		const { projectDir, ref } = await writeBuilder(true, sqliteBuilder)
+
+		const result = await resolveThroughServiceBinding(projectDir, ref, 'ignore')
+		const host = result.workers.find(
+			(worker) => worker.name === 'container-builder-durable-objects'
+		)
+
+		expect(host?.durableObjects).toEqual({ BUILDER: { className: 'Builder', useSQLite: true } })
 	})
 })

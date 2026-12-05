@@ -50,6 +50,7 @@ import type {
 	MiniflareContainerEngineOption,
 	MiniflareDurableObjectEntry
 } from './durable-object-containers'
+import { markSqliteDurableObjects, sqliteDurableObjectClassNames } from './durable-object-storage'
 import {
 	type ReferencedEnv,
 	resolveReferencedConfig,
@@ -347,8 +348,11 @@ async function resolveReferencedLocalDurableObjects(
 		return { workers: [], bindings: {} }
 	}
 
-	const durableObjects = containers.attach(
-		Object.fromEntries(doClasses.map((do_) => [do_.bindingName, do_.className]))
+	const bindingClassNames = new Map(doClasses.map((do_) => [do_.bindingName, do_.className]))
+	const durableObjects = markSqliteDurableObjects(
+		containers.attach(Object.fromEntries(bindingClassNames)),
+		bindingClassNames,
+		sqliteDurableObjectClassNames(config.migrations)
 	)
 	const runtimeConfig = buildReferencedWorkerRuntimeConfig(config)
 	const doRuntimeConfig = { ...runtimeConfig }
@@ -888,10 +892,7 @@ async function resolveDORefWorker(
 	if (!script) return null
 
 	// Build DO bindings for Miniflare - use original class names (native RPC)
-	const durableObjects: Record<string, string> = {}
-	for (const do_ of doClasses) {
-		durableObjects[do_.bindingName] = do_.className
-	}
+	const bindingClassNames = new Map(doClasses.map((do_) => [do_.bindingName, do_.className]))
 
 	return {
 		worker: {
@@ -899,7 +900,12 @@ async function resolveDORefWorker(
 			script,
 			modules: true,
 			compatibilityDate: config.compatibilityDate ?? '2025-01-01',
-			durableObjects: containers.attach(durableObjects)
+			// The referenced worker's own migrations decide its classes' storage.
+			durableObjects: markSqliteDurableObjects(
+				containers.attach(Object.fromEntries(bindingClassNames)),
+				bindingClassNames,
+				sqliteDurableObjectClassNames(config.migrations)
+			)
 		},
 		...(containers.containerEngine && { containerEngine: containers.containerEngine })
 	}
