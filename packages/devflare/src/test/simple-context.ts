@@ -23,6 +23,7 @@ import {
 	getDurableObjectBindingClassNames,
 	prepareLocalDurableObjectContainers
 } from './durable-object-containers'
+import { markSqliteDurableObjects, sqliteDurableObjectClassNames } from './durable-object-storage'
 import {
 	hasCrossWorkerDOs,
 	hasServiceBindings,
@@ -156,7 +157,11 @@ export async function createTestContext(configPath?: string): Promise<void> {
 	)
 	mfConfig.script = gateway.script
 	if (gateway.durableObjects) {
-		mfConfig.durableObjects = gateway.durableObjects
+		mfConfig.durableObjects = markSqliteDurableObjects(
+			gateway.durableObjects,
+			getDurableObjectBindingClassNames(config),
+			sqliteDurableObjectClassNames(config.migrations)
+		)
 	}
 	if (localContainers) {
 		mfConfig.containerEngine = localContainers.containerEngine
