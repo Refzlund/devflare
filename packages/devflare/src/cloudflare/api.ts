@@ -292,6 +292,16 @@ export interface APIClientOptions {
 	token?: string
 	/** Request timeout in ms (default: 10000) */
 	timeout?: number
+	/**
+	 * Which failures a request is retried on.
+	 *
+	 * `transient` (the default) retries network errors, timeouts and 408/425/429/5xx, which
+	 * suits reads, and creates whose repeat fails harmlessly (a second D1 or KV create of the
+	 * same name is refused). `rate-limit-only` retries a 429 alone, which Cloudflare answers
+	 * before acting: use it for a request whose repeat would act twice, such as creating an API
+	 * token, where names may repeat and a lost reply followed by a retry makes a second token.
+	 */
+	retry?: 'transient' | 'rate-limit-only'
 }
 
 interface CloudflareJsonRequestOptions {
@@ -379,6 +389,10 @@ async function requestCloudflareJson<T>(
 		return { response, envelope: envelope as CloudflareAPIResponse<T> }
 	}
 
+	// A request whose repeat would act twice is retried only on a 429. Any other failure (a
+	// network error, a timeout, a 5xx, a reply that is not JSON) may come after Cloudflare acted,
+	// and retrying it would do the work again.
+	const rateLimitOnly = options?.retry === 'rate-limit-only'
 	let result: { response: Response; envelope: CloudflareAPIResponse<T> } | null = null
 	let lastError: unknown = null
 	for (let attempt = 0; attempt < RETRY_MAX_ATTEMPTS; attempt++) {
@@ -386,14 +400,17 @@ async function requestCloudflareJson<T>(
 			result = await makeRequest(false)
 		} catch (error) {
 			lastError = error
-			if (attempt < RETRY_MAX_ATTEMPTS - 1) {
+			if (!rateLimitOnly && attempt < RETRY_MAX_ATTEMPTS - 1) {
 				await new Promise((r) => setTimeout(r, backoffDelayMs(attempt, null)))
 				continue
 			}
 			throw error
 		}
 		const current = result
-		if (!shouldRetryResponse(current.response) || attempt === RETRY_MAX_ATTEMPTS - 1) {
+		const retryable = rateLimitOnly
+			? current.response.status === 429
+			: shouldRetryResponse(current.response)
+		if (!retryable || attempt === RETRY_MAX_ATTEMPTS - 1) {
 			break
 		}
 		await new Promise((r) =>

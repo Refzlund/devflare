@@ -566,7 +566,8 @@ function countPolicyPermissionGroups(policies: TokenCreatePolicy[]): number {
  * @param clientOptions - API client options; `token` must be allowed to create API tokens.
  * @returns the created token; `value` holds the secret, which Cloudflare returns only once.
  * @throws when no permission group is given, more than Cloudflare's limit are, or no policy
- *   results.
+ *   results; and when the request fails. It is retried only on a 429: after a network error, a
+ *   timeout or a 5xx the token may exist, so the caller should look before trying again.
  */
 export async function createAccountOwnedAPIToken(
 	accountId: string,
@@ -618,7 +619,8 @@ export async function createAccountOwnedAPIToken(
 			...(options.expiresOn ? { expires_on: formatTokenInstant(options.expiresOn) } : {}),
 			...(options.condition ? { condition: options.condition } : {})
 		},
-		clientOptions
+		// A repeat after a lost reply would make a second token whose secret nobody sees.
+		{ ...clientOptions, retry: 'rate-limit-only' }
 	)
 
 	return mapAccountOwnedAPIToken(createdToken)

@@ -6464,6 +6464,7 @@ The Cloudflare dashboard says “Edit” where the API says “Write”, so a fl
 - `--expires` takes a duration (`12h`, `30d`, `8w`), a date (`2027-01-31`, the start of that day in UTC) or a timestamp with a time zone.
 - A bare address in `--allow-ip` or `--deny-ip` becomes a single-address range (`/32` or `/128`), IPv6 is written in its canonical form, and a range with bits set below its prefix (`203.0.113.7/24`) is refused with the range it names. The IP filter is sent as `condition.request_ip`, the spelling of Cloudflare’s API schema and SDK; Cloudflare’s how-to page writes `request.ip`, and the read-back deletes the token if the filter did not stick.
 - The Account API Tokens flags are refused: a token that can make tokens can make any token, and devflare’s fixed set has always left them out.
+- A token create is never retried after a failure that may come after Cloudflare acted (only after a 429), so a lost reply cannot leave a second token behind; when a create fails that way, devflare says so and names the `--show` command that checks whether the token exists.
 - Without `--flags`, `--new` keeps the fixed set exactly as before.
 
 > **Warning — Single-Worker roles rest on an undocumented resource key**

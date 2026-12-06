@@ -192,24 +192,50 @@ function printDryRun(
 	return { exitCode: 0, output: body }
 }
 
-/** Send the create request the plan describes. */
-function createPlannedToken(
+/**
+ * Whether a failed create leaves it unknown if Cloudflare made the token: anything but a 4xx
+ * refusal (a 408 timeout included) may have come after Cloudflare acted.
+ */
+function mayHaveCreated(error: unknown): boolean {
+	if (!(error instanceof CloudflareAPIError)) {
+		return true
+	}
+	return error.code < 400 || error.code >= 500 || error.code === 408
+}
+
+/**
+ * Send the create request the plan describes. It is not retried after a failure that may come
+ * after Cloudflare acted (`retry: 'rate-limit-only'` in `createAccountOwnedAPIToken`); such a
+ * failure is re-thrown with how to check whether the token exists.
+ */
+async function createPlannedToken(
 	context: TokenCommandContext,
 	tokenName: string,
 	plan: TokenPlan,
 	scoped: ScopedTokenOptions
 ): Promise<AccountOwnedAPIToken> {
-	return plan.policies
-		? createAccountOwnedAPIToken(
-				context.accountId,
-				{ name: tokenName, policies: plan.policies, ...limitsOf(scoped) },
-				apiOptions(context)
-			)
-		: createAccountOwnedAPIToken(
-				context.accountId,
-				{ name: tokenName, permissionGroups: plan.fixedSetGroups ?? [] },
-				apiOptions(context)
-			)
+	try {
+		return plan.policies
+			? await createAccountOwnedAPIToken(
+					context.accountId,
+					{ name: tokenName, policies: plan.policies, ...limitsOf(scoped) },
+					apiOptions(context)
+				)
+			: await createAccountOwnedAPIToken(
+					context.accountId,
+					{ name: tokenName, permissionGroups: plan.fixedSetGroups ?? [] },
+					apiOptions(context)
+				)
+	} catch (error) {
+		if (!mayHaveCreated(error)) {
+			throw error
+		}
+		const reason = error instanceof Error ? error.message : String(error)
+		throw new Error(
+			`Creating ${tokenName} failed in a way that does not say whether Cloudflare made it (${reason}). devflare did not retry, so at most one token exists: run devflare tokens --show ${tokenName} to check, and --delete it if it is there, before trying again.`,
+			{ cause: error }
+		)
+	}
 }
 
 /**

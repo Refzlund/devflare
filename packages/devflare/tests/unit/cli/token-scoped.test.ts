@@ -58,6 +58,8 @@ interface FakeCloudflareOptions {
 	refuseDelete?: boolean
 	/** The account's tokens, for --show. */
 	tokens?: Array<Record<string, unknown>>
+	/** Answer the create request with this instead of creating the token. */
+	createResponse?: () => Response
 }
 
 function refusal(message: string): Response {
@@ -98,6 +100,9 @@ function installFakeCloudflare(options: FakeCloudflareOptions = {}): RecordedReq
 		}
 		if (method === 'GET' && path === `/accounts/${ACCOUNT_ID}/workers/scripts`) {
 			return jsonResponse([{ id: 'cloudenv-spike-a', tag: WORKER_TAG }])
+		}
+		if (method === 'POST' && path === `/accounts/${ACCOUNT_ID}/tokens` && options.createResponse) {
+			return options.createResponse()
 		}
 		if (method === 'POST' && path === `/accounts/${ACCOUNT_ID}/tokens`) {
 			created = { id: 'tok_new', ...body }
@@ -351,6 +356,50 @@ describe('devflare tokens --new --flags', () => {
 		expect(result).toEqual({ exitCode: 1 })
 		expect(rendered(logger)).toContain('Delete token tok_new in the dashboard')
 		expect(rendered(logger)).not.toContain(FAKE_SECRET)
+	})
+
+	test('sends the create once after a 5xx, and says how to check whether the token exists', async () => {
+		const requests = installFakeCloudflare({
+			createResponse: () =>
+				new Response(
+					JSON.stringify({
+						success: false,
+						errors: [{ code: 502, message: 'bad gateway' }],
+						messages: [],
+						result: null
+					}),
+					{ status: 502, headers: { 'Content-Type': 'application/json' } }
+				)
+		})
+		const logger = createLogger()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'once' }),
+			logger as never,
+			{},
+			quietIO().io
+		)
+
+		expect(result).toEqual({ exitCode: 1 })
+		expect(requests.filter((r) => r.method === 'POST')).toHaveLength(1)
+		expect(rendered(logger)).toContain(
+			'Creating devflare-once failed in a way that does not say whether Cloudflare made it'
+		)
+		expect(rendered(logger)).toContain('run devflare tokens --show devflare-once to check')
+	})
+
+	test('reports a 4xx refusal of the create as it is, since nothing was made', async () => {
+		installFakeCloudflare({ createResponse: () => refusal('not allowed to create tokens') })
+		const logger = createLogger()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'refused' }),
+			logger as never,
+			{},
+			quietIO().io
+		)
+
+		expect(result).toEqual({ exitCode: 1 })
+		expect(rendered(logger)).toContain('API Error:')
+		expect(rendered(logger)).not.toContain('does not say whether Cloudflare made it')
 	})
 
 	test('--dry-run prints the request and creates nothing', async () => {
