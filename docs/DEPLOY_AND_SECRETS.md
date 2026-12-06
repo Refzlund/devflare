@@ -400,6 +400,21 @@ allowlist** (for example, groups whose display name starts with `Workers `,
 `D1 `, or `R2 `), filtered to reusable account/zone scopes. This is the live
 selection path and it does not depend on the symbolic-id table below.
 
+With `--flags`, minting selects only the groups named instead
+(`src/cloudflare/token-permissions.ts`). A flag is a group's Cloudflare display
+name in capitals with underscores (`D1 Read` → `D1_READ`), matched against the
+same live `GET /accounts/:id/tokens/permission_groups` listing, so it needs no
+table either; `_EDIT` falls back to `_WRITE` because the dashboard and the API
+name the same group differently. Each group is placed by its own `scopes`:
+account groups on the account, zone groups on the zones given with `--zones`
+(named zones as top-level `com.cloudflare.api.account.zone.<id>` keys, every
+zone as the nested `zone.*` key), and single-Worker groups on the Workers given
+with `--workers` (`com.cloudflare.edge.worker.script.<script tag>`, nested under
+the account). That last key is not in Cloudflare's API reference, so every
+token made with `--flags`, `--expires` or an IP filter is read back with
+`GET /accounts/:id/tokens/:token_id` and deleted again when the stored grants,
+expiry or `condition.request_ip` differ from the request.
+
 ### The symbolic-id table and its fallback
 
 Separately, Devflare keeps a small symbolic-name → permission-group-id table in

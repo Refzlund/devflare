@@ -590,7 +590,7 @@ describe('token command', () => {
 		).toBe(true)
 	})
 
-	test('requires a bootstrap token argument', async () => {
+	test('prints the usage when neither a token nor an operation is given', async () => {
 		const logger = createPromptLogger()
 		const result = await runTokenCommand(
 			{
@@ -606,7 +606,9 @@ describe('token command', () => {
 		expect(logger.messages.some((message) => message.level === 'error')).toBe(false)
 		expect(
 			logger.messages.some((message) =>
-				stripAnsi(message.args.join(' ')).includes('devflare tokens <bootstrap-token>')
+				stripAnsi(message.args.join(' ')).includes(
+					'devflare tokens [<bootstrap-token> | --token-stdin]'
+				)
 			)
 		).toBe(true)
 		expect(stripAnsi(logger.messages.at(-1)?.args.join(' ') ?? 'missing')).toBe('')
@@ -630,13 +632,13 @@ describe('token command', () => {
 		expect(
 			renderedMessages.some((message) =>
 				message.includes(
-					'Choose one token operation: --list, --new, --roll, --delete, or --delete-all.'
+					'Choose one token operation: --list, --new, --show, --list-flags, --roll, --delete, or --delete-all.'
 				)
 			)
 		).toBe(false)
 		expect(
 			renderedMessages.some((message) =>
-				message.includes('Usage: devflare tokens <bootstrap-token>')
+				message.includes('Usage: devflare tokens [<bootstrap-token> | --token-stdin]')
 			)
 		).toBe(true)
 		expect(renderedMessages.some((message) => message.includes('--roll [name]'))).toBe(true)

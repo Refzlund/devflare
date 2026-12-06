@@ -114,6 +114,33 @@ describe('parseArgs', () => {
 		expect(result.options.new).toBe('preview')
 	})
 
+	test('keeps a comma list written with spaces as one option value', () => {
+		const result = parseArgs([
+			'tokens',
+			'--new',
+			'mytoken',
+			'--flags',
+			'D1_READ,',
+			'D1_EDIT,',
+			'WORKERS_SCRIPTS_READ',
+			'--zones',
+			'uidini.com'
+		])
+		expect(result.args).toEqual([])
+		expect(result.options.flags).toBe('D1_READ, D1_EDIT, WORKERS_SCRIPTS_READ')
+		expect(result.options.zones).toBe('uidini.com')
+	})
+
+	test('stops a comma list at the next option, and leaves a value without a trailing comma alone', () => {
+		const trailing = parseArgs(['tokens', '--flags', 'D1_READ,', '--list'])
+		expect(trailing.options.flags).toBe('D1_READ,')
+		expect(trailing.options.list).toBe(true)
+
+		const plain = parseArgs(['tokens', '--new', 'preview', 'bootstrap-token'])
+		expect(plain.options.new).toBe('preview')
+		expect(plain.args).toEqual(['bootstrap-token'])
+	})
+
 	test('parses token roll command', () => {
 		const result = parseArgs(['tokens', 'bootstrap-token', '--roll', 'preview'])
 		expect(result.command).toBe('tokens')

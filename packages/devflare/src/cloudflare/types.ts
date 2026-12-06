@@ -65,6 +65,8 @@ export interface WorkerScript {
 	created_on: string
 	modified_on: string
 	etag?: string
+	/** The script's immutable id, 32 hex characters; a single-Worker token resource names it. */
+	tag?: string
 }
 
 export interface WorkerInfo {
@@ -357,6 +359,11 @@ export interface AccountTokenPermissionGroup {
 	name: string
 	description?: string
 	scopes: string[]
+	/**
+	 * Whether the token that listed the groups may grant this one, as Cloudflare reports it
+	 * (wire name kept). Absent on older responses; only an explicit `false` means no.
+	 */
+	is_selectable?: boolean
 }
 
 export interface AccountOwnedAPITokenPermissionGroup {
@@ -368,6 +375,19 @@ export interface AccountOwnedAPITokenPolicy {
 	id?: string
 	effect?: 'allow' | 'deny'
 	permissionGroups?: AccountOwnedAPITokenPermissionGroup[]
+	/**
+	 * What the policy's permission groups apply to, as Cloudflare stores it: keys such as
+	 * `com.cloudflare.api.account.<id>` (value `'*'`) or the same key holding nested zone keys.
+	 */
+	resources?: Record<string, unknown>
+}
+
+/** The client addresses a token may, and may not, be used from. */
+export interface AccountOwnedAPITokenCondition {
+	/** CIDR ranges the token may be used from; when present, every other address is refused. */
+	requestIpIn?: string[]
+	/** CIDR ranges the token may never be used from. */
+	requestIpNotIn?: string[]
 }
 
 export interface AccountOwnedAPIToken {
@@ -378,6 +398,12 @@ export interface AccountOwnedAPIToken {
 	issuedOn?: Date
 	modifiedOn?: Date
 	lastUsedOn?: Date
+	/** When the token stops working; absent for a token that never expires. */
+	expiresOn?: Date
+	/** Before this instant the token does not work yet. */
+	notBefore?: Date
+	/** The client-IP filter; absent when the token may be used from anywhere. */
+	condition?: AccountOwnedAPITokenCondition
 	policies?: AccountOwnedAPITokenPolicy[]
 }
 

@@ -87,6 +87,30 @@ export async function resolveZone(
 	)
 }
 
+/**
+ * @description Find the zone with exactly this name in an account, without walking up to a parent.
+ *
+ * For scoping a token: a zone-scoped permission covers a WHOLE zone, so `api.example.com`
+ * must not quietly become `example.com` the way {@link resolveZone} allows for mail.
+ *
+ * @param name - the zone's apex name, e.g. `example.com`.
+ * @param accountId - the account whose zones to search.
+ * @param options - API client options; the token must be allowed to read zones, or Cloudflare
+ *   answers with an empty list rather than an error.
+ * @returns the zone, or `undefined` when no zone of that name is visible to the token.
+ */
+export async function findZoneByName(
+	name: string,
+	accountId: string,
+	options?: APIClientOptions
+): Promise<ZoneInfo | undefined> {
+	const zones = await apiGet<ZoneInfo[]>(
+		`/zones?name=${encodeURIComponent(name)}&account.id=${encodeURIComponent(accountId)}`,
+		options
+	)
+	return zones.find((zone) => zone.name.toLowerCase() === name.toLowerCase())
+}
+
 /** How an Email Routing rule decides a message is its own. */
 export interface EmailRoutingMatcher {
 	/** `literal` for one exact address, `all` for the catch-all rule. */

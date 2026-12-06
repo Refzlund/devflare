@@ -6341,7 +6341,7 @@ Not every command family resolves those lanes in the same order. Inventory-orien
 | `devflare account ...` | `--account` wins, then workspace account selection, `CLOUDFLARE_ACCOUNT_ID`, resolved config `accountId`, and finally the primary authenticated account. | Great for inventory, but still pass `--account` when a read or write must be unmistakable. |
 | `devflare productions ...` | `--account` wins. Otherwise Devflare may scan local configs for primary workers, stop with an explicit error if that scan finds more than one configured `accountId`, and only then fall back to the narrower production account-resolution path. | In a monorepo or mixed-account tree, pass `--account` instead of asking productions to guess. |
 | Other config-backed families such as `previews` and `worker rename` | Explicit `--account` wins; otherwise Devflare can use resolved config `accountId` or later fall back to effective-account preferences and the authenticated account. | Set `accountId` in package config when that package genuinely belongs to one account. |
-| `devflare tokens ...` | Uses `--account` first, then workspace account selection, then the primary account visible to the bootstrap token. | Treat token management as its own lane and make the target account obvious in logs. |
+| `devflare tokens ...` | Uses `--account` first, then workspace account selection, then the primary account visible to the bootstrap token (asked for at a hidden prompt, or read with `--token-stdin`). | Treat token management as its own lane and make the target account obvious in logs. |
 
 > **Note — Interactive account selection is a real workflow, not just a convenience extra**
 >
@@ -6431,22 +6431,52 @@ That split matters because production inspection and production mutation are not
 ##### Highlights
 
 - **`worker rename`** — Renames the remote Worker when needed, updates the matching local config name when it can resolve that config safely, warns about remaining local references, and may leave existing preview URLs showing the old worker name until fresh preview uploads exist.
-- **`tokens`** — Creates, rolls, lists, and deletes Devflare-managed account-owned API tokens using a bootstrap token that already has token-management permissions. Created tokens include the selected account and all zones in that account so deploys can manage Worker route and custom-domain state. Cloudflare returns token secrets only once, so the first output matters.
+- **`tokens`** — Creates, inspects, rolls, and deletes Devflare-managed account-owned API tokens using a bootstrap token that already has token-management permissions. Without `--flags`, a new token gets Devflare’s fixed set over the selected account and all its zones so deploys can manage Worker route and custom-domain state; with `--flags`, it gets exactly the permissions named. Cloudflare returns token secrets only once, so the first output matters.
 - **`ai`** — Prints the built-in Workers AI pricing snapshot bundled with the current Devflare build. It is a reference command, not a live account-state query, so confirm current rates in Cloudflare docs when the numbers matter.
 
 ##### Key points
 
 - Prefer `worker rename` over hand-editing config names and remote Worker names separately.
-- Keep bootstrap tokens out of transcripts and remember that returned managed-token secrets are a one-time output.
+- Leave the bootstrap token off the command line: `devflare tokens` asks for it without echo, or reads it from standard input with `--token-stdin`. Passed as the first argument it still works, but sits in the process list while devflare runs, so devflare warns.
+- Returned managed-token secrets are a one-time output.
 - Use the built-in AI pricing command when the question is cost reference, not model invocation.
 
 ##### Example — Keep these control-plane jobs explicit too
 
 ```bash
 bunx --bun devflare worker rename docs --to devflare-docs
-bunx --bun devflare tokens $BOOTSTRAP --list
-bunx --bun devflare tokens $BOOTSTRAP --new preview
+bunx --bun devflare tokens --list
+bunx --bun devflare tokens --new preview
 bunx --bun devflare ai
+```
+
+#### Give a token exactly the permissions its job needs
+
+`devflare tokens --new <name> --flags <flag,…>` makes a token with only the Cloudflare permission groups named, instead of Devflare’s fixed set. A flag is the group’s Cloudflare name in capitals with underscores: `D1 Read` is `D1_READ`, `Workers R2 Storage Write` is `WORKERS_R2_STORAGE_WRITE`. Devflare reads the names from Cloudflare’s permission-groups API each time, so `devflare tokens --list-flags` shows every flag the account offers, including groups Cloudflare added after this release.
+
+The Cloudflare dashboard says “Edit” where the API says “Write”, so a flag ending in `_EDIT` also matches the `_WRITE` group, and devflare prints which group it used. Each group goes on the resource it applies to: account groups on the account, zone groups on the zones named with `--zones`, single-Worker groups on the Workers named with `--workers`. A zone or Worker group with nothing named is refused, so a token never reaches every zone because a list was left out.
+
+`--expires` and `--allow-ip` / `--deny-ip` add an expiry and a client-IP filter, with or without `--flags`. A token made with any of these is read back from Cloudflare after it is created; when Cloudflare stored anything other than what was asked for, devflare deletes it again and shows no secret. `--dry-run` prints the create request instead of sending it, and `devflare tokens --show <name>` prints what a token may actually do, read back from Cloudflare.
+
+##### Key points
+
+- `--zones` takes zone names or ids, or `'*'` for every zone; `--workers` takes Worker names or script tags. Looking a name up needs the bootstrap token to read zones (Zone Read) or Workers (Workers Scripts Read); with only token management, pass ids.
+- `--expires` takes a duration (`12h`, `30d`, `8w`), a date (`2027-01-31`, the start of that day in UTC) or a timestamp with a time zone.
+- A bare address in `--allow-ip` or `--deny-ip` becomes a single-address range (`/32` or `/128`).
+- Cloudflare does not let a token made by another token manage tokens, so the Account API Tokens flags are refused.
+- Without `--flags`, `--new` keeps the fixed set exactly as before.
+
+> **Warning — Single-Worker roles rest on an undocumented resource key**
+>
+> Cloudflare’s Workers roles (Metadata Read-Only, Content Read-Only, Editor, Admin, added 2026-09-15) can be set through the API. The account-wide groups (`WORKERS_ADMIN`, `WORKERS_EDITOR`, …) are ordinary account flags. Scoping one to a named Worker needs a resource key that Cloudflare’s API reference does not document; devflare uses the key third parties report reading from dashboard-made tokens, `com.cloudflare.edge.worker.script.<script tag>` under the account, and the read-back deletes the token if Cloudflare stores anything else. Check `--list-flags` for the groups that list single Workers on your account.
+
+##### Example — A read-only token, a routes token, and a check
+
+```bash
+bunx --bun devflare tokens --list-flags
+bunx --bun devflare tokens --new reader --flags ACCOUNT_SETTINGS_READ,D1_READ,WORKERS_R2_STORAGE_READ --expires 90d --allow-ip 203.0.113.7
+bunx --bun devflare tokens --new routes --flags WORKERS_ROUTES_WRITE --zones example.com,example.app --dry-run
+bunx --bun devflare tokens --show reader --format json
 ```
 
 #### Gate paid remote test flows explicitly

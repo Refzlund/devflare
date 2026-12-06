@@ -55,48 +55,100 @@ export const MISC_HELP_PAGES: HelpPage[] = [
 		path: ['tokens'],
 		summary: 'Manage Devflare-managed Cloudflare API tokens',
 		usage: [
-			'devflare tokens <bootstrap-token> --list [--account <id>]',
-			'devflare tokens <bootstrap-token> --new [name] [--account <id>] [--all-flags]',
-			'devflare tokens <bootstrap-token> --roll [name] [--account <id>]',
-			'devflare tokens <bootstrap-token> --delete [name] [--account <id>]',
-			'devflare tokens <bootstrap-token> --delete-all [--account <id>]'
+			'devflare tokens --list [--account <id>]',
+			'devflare tokens --new [name] [--account <id>] [--all-flags]',
+			"devflare tokens --new <name> --flags <flag,…> [--zones <zone,…> | '*'] [--workers <worker,…>] [--expires <when>] [--allow-ip <cidr,…>] [--deny-ip <cidr,…>] [--dry-run]",
+			'devflare tokens --show [name] [--format <pretty|json>]',
+			'devflare tokens --list-flags [--format <pretty|json>]',
+			'devflare tokens --roll [name] [--account <id>]',
+			'devflare tokens --delete [name] [--account <id>]',
+			'devflare tokens --delete-all [--account <id>]'
 		],
 		description: [
-			'Creates, lists, rolls, and deletes Devflare-managed account-owned API tokens using a bootstrap token that already has token-management permissions.',
+			'Creates, inspects, rolls, and deletes Devflare-managed account-owned API tokens using a bootstrap token that already has token-management permissions.',
+			'Without `--flags`, `--new` grants Devflare’s fixed set of Workers, D1, R2, Queues, DNS, Email, SSL, Zone and related permission groups over the account and all its zones. With `--flags`, it grants exactly the permission groups named, on the account, the zones named with `--zones`, or the Workers named with `--workers`, and nothing else.',
+			'The bootstrap token is asked for at a hidden prompt when it is left out, or read from standard input with `--token-stdin`. Passing it as the first argument still works, but puts it in the process list while devflare runs, so devflare warns.',
 			'Token names are normalized to the `devflare-` prefix automatically.'
 		],
 		arguments: [
 			entry(
-				'<bootstrap-token>',
-				'Account-owned bootstrap token with Cloudflare API token-management permissions'
+				'[bootstrap-token]',
+				'Account-owned bootstrap token with Cloudflare API token-management permissions; leave it out to be asked for it'
 			)
 		],
 		options: [
 			entry('--list', 'List Devflare-managed account-owned tokens'),
 			entry('--new [name]', 'Create a Devflare-managed account-owned token'),
+			entry(
+				'--show [name]',
+				'Print what a token may do, read from Cloudflare: each permission on each resource, the expiry and the IP filter; every token on the account when no name is given'
+			),
+			entry(
+				'--list-flags',
+				'List every permission flag this account offers and what it applies to'
+			),
 			entry('--roll [name]', 'Roll a Devflare-managed token secret'),
 			entry('--delete [name]', 'Delete a Devflare-managed token by name'),
 			entry('--delete-all', 'Delete every Devflare-managed token in the selected account'),
 			entry('--account <id>', 'Use a specific Cloudflare account'),
+			entry('--token-stdin', 'Read the bootstrap token from standard input instead of the prompt'),
+			entry(
+				'--flags <flag,…>',
+				'With `--new`, grant exactly these permission groups. A flag is the group’s Cloudflare name in capitals with underscores (`D1 Read` → `D1_READ`); `_EDIT` also matches the API’s `_WRITE` group'
+			),
+			entry(
+				"--zones <zone,…> | '*'",
+				'Where zone-scoped flags apply: zone names (the bootstrap token then needs Zone Read) or zone ids, or every zone'
+			),
+			entry(
+				'--workers <worker,…>',
+				'Where single-Worker flags apply: Worker names (the bootstrap token then needs Workers Scripts Read) or script tags'
+			),
+			entry(
+				'--expires <when>',
+				'When the token stops working: a duration (`12h`, `30d`, `8w`), a date (`2027-01-31`, start of day UTC) or a timestamp with a time zone'
+			),
+			entry('--allow-ip <cidr,…>', 'Accept the token only from these addresses or CIDR ranges'),
+			entry('--deny-ip <cidr,…>', 'Refuse the token from these addresses or CIDR ranges'),
+			entry('--dry-run', 'With `--new`, print the create request instead of creating the token'),
+			entry('--format <pretty|json>', 'With `--show` or `--list-flags`, print JSON for scripts'),
 			entry(
 				'--all-flags',
-				'With `--new`, include every reusable account/zone-scoped permission group'
+				'With `--new` and no `--flags`, include every reusable account/zone-scoped permission group'
 			)
 		],
 		examples: [
-			entry('devflare tokens $BOOTSTRAP --list', 'List managed tokens'),
+			entry('devflare tokens --list', 'List managed tokens, asking for the bootstrap token'),
 			entry(
-				'devflare tokens $BOOTSTRAP --new preview',
-				'Create a managed token named `devflare-preview`'
+				'devflare tokens --new preview',
+				'Create a managed token named `devflare-preview` with Devflare’s fixed set'
 			),
-			entry('devflare tokens $BOOTSTRAP --roll preview', 'Roll the secret for `devflare-preview`'),
 			entry(
-				'devflare tokens $BOOTSTRAP --delete-all',
+				'devflare tokens --new reader --flags ACCOUNT_SETTINGS_READ,D1_READ,WORKERS_R2_STORAGE_READ --expires 90d --allow-ip 203.0.113.7',
+				'Create a read-only token that expires in 90 days and works only from one address'
+			),
+			entry(
+				'devflare tokens --new routes --flags WORKERS_ROUTES_WRITE --zones example.com,example.app',
+				'Create a token that may change Worker routes on two zones and nothing else'
+			),
+			entry(
+				'devflare tokens --show reader --format json',
+				'Print what `devflare-reader` may do, as JSON'
+			),
+			entry('devflare tokens --list-flags', 'List the flags `--flags` accepts on this account'),
+			entry(
+				'op read op://vault/cloudflare/bootstrap | devflare tokens --token-stdin --roll preview',
+				'Roll `devflare-preview` with a bootstrap token piped from a password manager'
+			),
+			entry(
+				'devflare tokens --delete-all',
 				'Delete every Devflare-managed token for the selected account'
 			)
 		],
 		notes: [
-			'Created tokens include the selected account resource and all zones in that account so deploys can manage Worker routes and custom-domain route state.',
+			'Fixed-set tokens include the selected account resource and all zones in that account so deploys can manage Worker routes and custom-domain route state.',
+			'A token made with `--flags`, `--expires`, `--allow-ip` or `--deny-ip` is read back from Cloudflare after it is created. When Cloudflare stored anything other than what was asked for, devflare deletes the token again and shows no secret.',
+			'A zone-scoped flag needs `--zones`, and a single-Worker flag needs `--workers`; devflare refuses rather than letting a token reach every zone or Worker by default.',
 			'Cloudflare only returns token secrets once for create and roll operations, so store them immediately.'
 		]
 	},
