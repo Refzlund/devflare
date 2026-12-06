@@ -1,7 +1,13 @@
-import { type APIClientOptions, apiDelete, apiGetAll, apiPost, apiPut } from './api'
+import { type APIClientOptions, apiDelete, apiGet, apiGetAll, apiPost, apiPut } from './api'
 import { KNOWN_PERMISSION_GROUP_IDS_DATA } from './known-permission-group-ids.generated'
+import {
+	formatTokenInstant,
+	type TokenCreateCondition,
+	type TokenCreatePolicy
+} from './token-permissions'
 import type {
 	AccountOwnedAPIToken,
+	AccountOwnedAPITokenCondition,
 	AccountOwnedAPITokenDeleteResult,
 	AccountOwnedAPITokenPolicy,
 	AccountTokenPermissionGroup
@@ -154,6 +160,7 @@ export function matchesKnownPermissionGroup(
 interface RawAccountOwnedAPITokenPolicy {
 	id?: string
 	effect?: 'allow' | 'deny'
+	resources?: Record<string, unknown>
 	permission_groups?: Array<{
 		id: string
 		name?: string
@@ -168,13 +175,20 @@ interface RawAccountOwnedAPIToken {
 	issued_on?: string
 	modified_on?: string
 	last_used_on?: string
+	expires_on?: string
+	not_before?: string
+	condition?: {
+		request_ip?: RawRequestIpCondition
+		// Cloudflare's how-to page spells the key `request.ip` while its API schema says
+		// `request_ip` (read 2026-12-06); a read accepts either.
+		'request.ip'?: RawRequestIpCondition
+	}
 	policies?: RawAccountOwnedAPITokenPolicy[]
 }
 
-interface AccountOwnedAPITokenCreatePolicy {
-	effect: 'allow'
-	resources: Record<string, unknown>
-	permission_groups: Array<{ id: string }>
+interface RawRequestIpCondition {
+	in?: string[]
+	not_in?: string[]
 }
 
 type ScopedPermissionGroup = Pick<AccountTokenPermissionGroup, 'id' | 'scopes'>
@@ -218,10 +232,21 @@ function permissionGroupHasScope(permissionGroup: ScopedPermissionGroup, scope: 
 	return permissionGroup.scopes.some((value) => value.trim() === scope)
 }
 
-function buildCreateTokenPoliciesFromPermissionGroups(
+/**
+ * @description Build the policies of Devflare's fixed-set token: account-scoped groups over the
+ * account, zone-scoped groups over every zone in it.
+ *
+ * Exported so a caller that adds an expiry or IP filter to a fixed-set token can send the
+ * same policies explicitly and compare them with what Cloudflare stored.
+ *
+ * @param accountId - the account the token belongs to.
+ * @param permissionGroups - the groups to place, by their scopes.
+ * @returns zero, one or two policies.
+ */
+export function buildCreateTokenPoliciesFromPermissionGroups(
 	accountId: string,
 	permissionGroups: ScopedPermissionGroup[]
-): AccountOwnedAPITokenCreatePolicy[] {
+): TokenCreatePolicy[] {
 	const dedupedPermissionGroups = dedupeScopedPermissionGroups(permissionGroups)
 	const accountPermissionGroupIds = dedupePermissionGroupIds(
 		dedupedPermissionGroups
@@ -237,7 +262,7 @@ function buildCreateTokenPoliciesFromPermissionGroups(
 			)
 			.map((permissionGroup) => permissionGroup.id)
 	)
-	const policies: AccountOwnedAPITokenCreatePolicy[] = []
+	const policies: TokenCreatePolicy[] = []
 
 	if (accountPermissionGroupIds.length > 0) {
 		policies.push({
@@ -267,7 +292,7 @@ function buildCreateTokenPoliciesFromPermissionGroups(
 function buildCreateTokenPoliciesFromPermissionGroupIds(
 	accountId: string,
 	permissionGroupIds: string[]
-): AccountOwnedAPITokenCreatePolicy[] {
+): TokenCreatePolicy[] {
 	const dedupedPermissionGroupIds = dedupePermissionGroupIds(permissionGroupIds)
 	if (dedupedPermissionGroupIds.length === 0) {
 		return []
@@ -334,11 +359,32 @@ function mapAccountOwnedAPITokenPolicy(
 		permissionGroups: policy.permission_groups?.map((permissionGroup) => ({
 			id: permissionGroup.id,
 			name: permissionGroup.name
-		}))
+		})),
+		...(policy.resources ? { resources: policy.resources } : {})
+	}
+}
+
+function mapAccountOwnedAPITokenCondition(
+	condition: RawAccountOwnedAPIToken['condition']
+): AccountOwnedAPITokenCondition | undefined {
+	const requestIp = condition?.request_ip ?? condition?.['request.ip']
+	const requestIpIn = requestIp?.in?.length ? requestIp.in : undefined
+	const requestIpNotIn = requestIp?.not_in?.length ? requestIp.not_in : undefined
+	if (!requestIpIn && !requestIpNotIn) {
+		return undefined
+	}
+
+	return {
+		...(requestIpIn ? { requestIpIn } : {}),
+		...(requestIpNotIn ? { requestIpNotIn } : {})
 	}
 }
 
 function mapAccountOwnedAPIToken(token: RawAccountOwnedAPIToken): AccountOwnedAPIToken {
+	const expiresOn = parseOptionalDate(token.expires_on)
+	const notBefore = parseOptionalDate(token.not_before)
+	const condition = mapAccountOwnedAPITokenCondition(token.condition)
+
 	return {
 		id: token.id,
 		name: token.name ?? token.id,
@@ -347,6 +393,9 @@ function mapAccountOwnedAPIToken(token: RawAccountOwnedAPIToken): AccountOwnedAP
 		issuedOn: parseOptionalDate(token.issued_on),
 		modifiedOn: parseOptionalDate(token.modified_on),
 		lastUsedOn: parseOptionalDate(token.last_used_on),
+		...(expiresOn ? { expiresOn } : {}),
+		...(notBefore ? { notBefore } : {}),
+		...(condition ? { condition } : {}),
 		policies: token.policies?.map(mapAccountOwnedAPITokenPolicy)
 	}
 }
@@ -473,34 +522,88 @@ export async function rollAccountOwnedAPITokenValue(
 	return apiPut<string>(`/accounts/${accountId}/tokens/${tokenId}/value`, {}, options)
 }
 
+/**
+ * @description Read one account-owned token, its policies (with their resources), expiry and
+ * client-IP filter included. The secret is never part of the answer.
+ *
+ * @param accountId - the account that owns the token.
+ * @param tokenId - the token's id (from {@link listAccountOwnedAPITokens}).
+ * @param options - API client options; `token` must be allowed to read API tokens.
+ * @returns the token as Cloudflare stores it.
+ * @throws {CloudflareAPIError} when Cloudflare refuses or the token does not exist.
+ */
+export async function getAccountOwnedAPIToken(
+	accountId: string,
+	tokenId: string,
+	options?: APIClientOptions
+): Promise<AccountOwnedAPIToken> {
+	const token = await apiGet<RawAccountOwnedAPIToken>(
+		`/accounts/${accountId}/tokens/${tokenId}`,
+		options
+	)
+	return mapAccountOwnedAPIToken(token)
+}
+
+/** Counts the distinct permission-group ids across prepared policies. */
+function countPolicyPermissionGroups(policies: TokenCreatePolicy[]): number {
+	return dedupePermissionGroupIds(
+		policies.flatMap((policy) => policy.permission_groups.map((group) => group.id))
+	).length
+}
+
+/**
+ * @description Create an account-owned API token and return it with its secret.
+ *
+ * Give exactly one of `policies` (prepared, e.g. by `buildScopedTokenPolicies`),
+ * `permissionGroups` (placed on the account and on every zone by their scopes) or
+ * `permissionGroupIds` (placed on the account). `expiresOn` and `condition` are sent
+ * only when given, so a request without them is unchanged.
+ *
+ * @param accountId - the account that will own the token.
+ * @param options.name - the token's name, used as given.
+ * @param options.expiresOn - when the token stops working; whole seconds are sent.
+ * @param options.condition - the client-IP filter.
+ * @param clientOptions - API client options; `token` must be allowed to create API tokens.
+ * @returns the created token; `value` holds the secret, which Cloudflare returns only once.
+ * @throws when no permission group is given, more than Cloudflare's limit are, or no policy
+ *   results; and when the request fails. It is retried only on a 429: after a network error, a
+ *   timeout or a 5xx the token may exist, so the caller should look before trying again.
+ */
 export async function createAccountOwnedAPIToken(
 	accountId: string,
 	options: {
 		name: string
 		permissionGroupIds?: string[]
 		permissionGroups?: ScopedPermissionGroup[]
+		policies?: TokenCreatePolicy[]
+		expiresOn?: Date
+		condition?: TokenCreateCondition
 	},
 	clientOptions?: APIClientOptions
 ): Promise<AccountOwnedAPIToken> {
-	const permissionGroupIds = dedupePermissionGroupIds(
-		options.permissionGroups?.map((permissionGroup) => permissionGroup.id) ??
-			options.permissionGroupIds ??
-			[]
-	)
+	const permissionGroupCount = options.policies
+		? countPolicyPermissionGroups(options.policies)
+		: dedupePermissionGroupIds(
+				options.permissionGroups?.map((permissionGroup) => permissionGroup.id) ??
+					options.permissionGroupIds ??
+					[]
+			).length
 
-	if (permissionGroupIds.length === 0) {
+	if (permissionGroupCount === 0) {
 		throw new Error('Cannot create a Devflare token without any permission groups')
 	}
 
-	if (permissionGroupIds.length > MAX_ACCOUNT_OWNED_TOKEN_PERMISSION_GROUPS) {
+	if (permissionGroupCount > MAX_ACCOUNT_OWNED_TOKEN_PERMISSION_GROUPS) {
 		throw new Error(
 			`Cannot create a Devflare token with more than ${MAX_ACCOUNT_OWNED_TOKEN_PERMISSION_GROUPS} permission groups.`
 		)
 	}
 
-	const policies = options.permissionGroups
-		? buildCreateTokenPoliciesFromPermissionGroups(accountId, options.permissionGroups)
-		: buildCreateTokenPoliciesFromPermissionGroupIds(accountId, permissionGroupIds)
+	const policies =
+		options.policies ??
+		(options.permissionGroups
+			? buildCreateTokenPoliciesFromPermissionGroups(accountId, options.permissionGroups)
+			: buildCreateTokenPoliciesFromPermissionGroupIds(accountId, options.permissionGroupIds ?? []))
 
 	if (policies.length === 0) {
 		throw new Error(
@@ -512,9 +615,12 @@ export async function createAccountOwnedAPIToken(
 		`/accounts/${accountId}/tokens`,
 		{
 			name: options.name,
-			policies
+			policies,
+			...(options.expiresOn ? { expires_on: formatTokenInstant(options.expiresOn) } : {}),
+			...(options.condition ? { condition: options.condition } : {})
 		},
-		clientOptions
+		// A repeat after a lost reply would make a second token whose secret nobody sees.
+		{ ...clientOptions, retry: 'rate-limit-only' }
 	)
 
 	return mapAccountOwnedAPIToken(createdToken)

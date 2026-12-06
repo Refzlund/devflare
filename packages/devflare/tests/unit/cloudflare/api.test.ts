@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { apiGet, apiGetAll, CloudflareAPIError, kvDelete } from '../../../src/cloudflare/api'
+import {
+	apiGet,
+	apiGetAll,
+	apiPost,
+	CloudflareAPIError,
+	kvDelete
+} from '../../../src/cloudflare/api'
 import { jsonResponse } from '../../helpers/cloudflare-api'
 import { installTrackedTimeouts } from '../../helpers/tracked-timeouts'
 
@@ -308,5 +314,109 @@ describe('kvDelete', () => {
 			'https://api.cloudflare.com/client/v4/accounts/acct-123/storage/kv/namespaces/ns-abc/values/settings%3AdefaultAccountId'
 		)
 		expect(calls[0].authorization).toBe('Bearer cf_test_token')
+	})
+})
+
+describe('retry policy', () => {
+	/** Run backoff waits at once; the request's own timeout (60s here) never fires. */
+	function skipBackoff(): void {
+		globalThis.setTimeout = ((handler: () => void, delay?: number) => {
+			if ((delay ?? 0) < 60_000) {
+				queueMicrotask(handler)
+			}
+			return 0 as unknown as ReturnType<typeof setTimeout>
+		}) as unknown as typeof setTimeout
+		globalThis.clearTimeout = (() => {}) as typeof clearTimeout
+	}
+
+	function respondInTurn(responses: Array<() => Response>): { calls: () => number } {
+		let calls = 0
+		globalThis.fetch = mock(async () => {
+			const respond = responses[Math.min(calls, responses.length - 1)]
+			calls++
+			return respond()
+		}) as unknown as typeof fetch
+		return { calls: () => calls }
+	}
+
+	const badGateway = () =>
+		new Response(
+			JSON.stringify({
+				success: false,
+				errors: [{ code: 502, message: 'bad gateway' }],
+				messages: [],
+				result: null
+			}),
+			{
+				status: 502,
+				headers: { 'Content-Type': 'application/json' }
+			}
+		)
+	const rateLimited = () =>
+		new Response(
+			JSON.stringify({
+				success: false,
+				errors: [{ code: 971, message: 'slow down' }],
+				messages: [],
+				result: null
+			}),
+			{
+				status: 429,
+				headers: { 'Content-Type': 'application/json', 'retry-after': '0' }
+			}
+		)
+	const created = () => jsonResponse({ id: 'tok_1' })
+	const options = { token: 'cf_test_token', timeout: 60_000 }
+
+	test('retries a POST after a 5xx by default, as resource creates always have been', async () => {
+		skipBackoff()
+		const fake = respondInTurn([badGateway, created])
+
+		await expect(apiPost('/items', {}, options)).resolves.toEqual({ id: 'tok_1' })
+		expect(fake.calls()).toBe(2)
+	})
+
+	test('does not retry a rate-limit-only POST after a 5xx, which may come after Cloudflare acted', async () => {
+		skipBackoff()
+		const fake = respondInTurn([badGateway, created])
+
+		await expect(
+			apiPost('/items', {}, { ...options, retry: 'rate-limit-only' })
+		).rejects.toMatchObject({
+			name: 'CloudflareAPIError',
+			code: 502
+		})
+		expect(fake.calls()).toBe(1)
+	})
+
+	test('does not retry a rate-limit-only POST after a network error or a reply that is not JSON', async () => {
+		skipBackoff()
+		let calls = 0
+		globalThis.fetch = mock(async () => {
+			calls++
+			throw new TypeError('connection reset')
+		}) as unknown as typeof fetch
+		await expect(apiPost('/items', {}, { ...options, retry: 'rate-limit-only' })).rejects.toThrow(
+			'connection reset'
+		)
+		expect(calls).toBe(1)
+
+		const fake = respondInTurn([() => new Response('<html>ok</html>', { status: 200 }), created])
+		await expect(
+			apiPost('/items', {}, { ...options, retry: 'rate-limit-only' })
+		).rejects.toMatchObject({
+			name: 'CloudflareAPIError'
+		})
+		expect(fake.calls()).toBe(1)
+	})
+
+	test('retries a rate-limit-only POST after a 429, which Cloudflare answers before acting', async () => {
+		skipBackoff()
+		const fake = respondInTurn([rateLimited, created])
+
+		await expect(apiPost('/items', {}, { ...options, retry: 'rate-limit-only' })).resolves.toEqual({
+			id: 'tok_1'
+		})
+		expect(fake.calls()).toBe(2)
 	})
 })

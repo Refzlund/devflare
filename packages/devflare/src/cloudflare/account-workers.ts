@@ -76,6 +76,24 @@ export async function listWorkers(
 	}))
 }
 
+/**
+ * @description List each Worker script's name with its script tag, the immutable id a token's
+ * single-Worker resource key takes.
+ *
+ * @param accountId - the account whose Workers to list.
+ * @param options - API client options; the token must be allowed to read Workers scripts.
+ * @returns one entry per script that carries a tag.
+ */
+export async function listWorkerScriptTags(
+	accountId: string,
+	options?: APIClientOptions
+): Promise<Array<{ name: string; tag: string }>> {
+	const scripts = await apiGetAll<WorkerScript>(`/accounts/${accountId}/workers/scripts`, options)
+	return scripts.flatMap((script) =>
+		script.tag ? [{ name: script.name ?? script.id, tag: script.tag }] : []
+	)
+}
+
 export async function renameWorker(
 	accountId: string,
 	workerId: string,

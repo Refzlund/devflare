@@ -374,6 +374,7 @@ export type {
 export type {
 	AccountInfo,
 	AccountOwnedAPIToken,
+	AccountOwnedAPITokenCondition,
 	AccountOwnedAPITokenDeleteResult,
 	AccountOwnedAPITokenPermissionGroup,
 	AccountOwnedAPITokenPolicy,

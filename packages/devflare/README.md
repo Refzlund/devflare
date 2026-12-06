@@ -212,6 +212,12 @@ Useful local-first switches:
 - `devflare config --phase local --format wrangler` prints the local-runtime Wrangler shape without Cloudflare account resource lookups.
 - `devflare dev` and `devflare/vite` start `ref()` service-binding workers inside the same local runtime, including their local KV, D1, R2, Queue producer/consumer, vars, Durable Objects, and other Miniflare-backed bindings.
 
+Tokens with chosen permissions:
+
+- `devflare tokens --new <name> --flags D1_READ,WORKERS_SCRIPTS_WRITE` grants exactly the Cloudflare permission groups named instead of Devflare's fixed set. A flag is the group's Cloudflare name in capitals with underscores, read live from Cloudflare; `devflare tokens --list-flags` lists them, and `_EDIT` matches the API's `_WRITE` group when no group is literally named Edit.
+- Zone-scoped flags need `--zones <zone,…>` (or `--zones '*'`), and single-Worker flags need `--workers <worker,…>`; devflare refuses rather than reaching every zone. `--expires 30d` and `--allow-ip` / `--deny-ip` add an expiry and a client-IP filter, `--dry-run` prints the request, and a token made with any of these is read back and deleted again if Cloudflare stored anything else.
+- `devflare tokens --show <name>` prints what a token may actually do (add `--format json` for scripts). Leave the bootstrap token out to be asked for it without echo, or pipe it in with `--token-stdin`; passed as an argument it still works, with a warning, because it sits in the process list while devflare runs.
+
 ## Support Stance Index
 
 The full support matrix is in `/docs/feature-index`. The short version is:
