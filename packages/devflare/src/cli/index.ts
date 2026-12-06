@@ -67,10 +67,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
 			if (nextArg && !nextArg.startsWith('-')) {
 				let value = nextArg
 				i += 2
-				// A list written with spaces after its commas (`--flags D1_READ, D1_WRITE`)
-				// reaches us as several arguments; a value ending in a comma continues
-				// into the next one, so the list stays one option value.
-				while (value.trimEnd().endsWith(',') && argv[i] && !argv[i].startsWith('-')) {
+				// `devflare tokens` takes lists, and one written with spaces after its commas
+				// (`--flags D1_READ, D1_WRITE`) reaches us as several arguments; there, a value
+				// ending in a comma continues into the next one. Other commands are unchanged.
+				while (
+					command === 'tokens' &&
+					value.trimEnd().endsWith(',') &&
+					argv[i] &&
+					!argv[i].startsWith('-')
+				) {
 					value = `${value} ${argv[i]}`
 					i++
 				}

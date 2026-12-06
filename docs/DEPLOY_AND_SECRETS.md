@@ -410,7 +410,8 @@ account groups on the account, zone groups on the zones given with `--zones`
 (named zones as top-level `com.cloudflare.api.account.zone.<id>` keys, every
 zone as the nested `zone.*` key), and single-Worker groups on the Workers given
 with `--workers` (`com.cloudflare.edge.worker.script.<script tag>`, nested under
-the account). That last key is not in Cloudflare's API reference, so every
+the account). A flag published for both the account and zones goes on the named
+zones when `--zones` is given and on the account otherwise, never on both. That last key is not in Cloudflare's API reference, so every
 token made with `--flags`, `--expires` or an IP filter is read back with
 `GET /accounts/:id/tokens/:token_id` and deleted again when the stored grants,
 expiry or `condition.request_ip` differ from the request.

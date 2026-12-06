@@ -141,6 +141,12 @@ describe('parseArgs', () => {
 		expect(plain.args).toEqual(['bootstrap-token'])
 	})
 
+	test('continues a comma list only for the tokens command; other commands parse as before', () => {
+		const other = parseArgs(['worker', 'rename', '--to', 'a,', 'b'])
+		expect(other.options.to).toBe('a,')
+		expect(other.args).toEqual(['rename', 'b'])
+	})
+
 	test('parses token roll command', () => {
 		const result = parseArgs(['tokens', 'bootstrap-token', '--roll', 'preview'])
 		expect(result.command).toBe('tokens')

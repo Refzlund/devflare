@@ -392,9 +392,9 @@ describe('devflare tokens --new --flags', () => {
 		expect(requests.some((r) => r.method === 'POST')).toBe(false)
 		const output = rendered(logger)
 		expect(output).toContain(
-			'D1_RAED matches no permission group on this account. Similar flags: D1_READ, D1_WRITE.'
+			'"D1_RAED" matches no permission group on this account. Similar flags: D1_READ, D1_WRITE.'
 		)
-		expect(output).toContain('ACCOUNT_API_TOKENS_WRITE manages API tokens')
+		expect(output).toContain('"ACCOUNT_API_TOKENS_WRITE" manages API tokens')
 	})
 
 	test('refuses a zone-scoped flag without --zones, before looking anything up', async () => {
@@ -423,7 +423,9 @@ describe('devflare tokens --new --flags', () => {
 		)
 
 		expect(result).toEqual({ exitCode: 1 })
-		expect(rendered(logger)).toContain('No zone named uidini.app is visible to the bootstrap token')
+		expect(rendered(logger)).toContain(
+			'No zone named "uidini.app" is visible to the bootstrap token'
+		)
 	})
 
 	test('keeps the fixed set for a plain --new, sent as before and not read back', async () => {
@@ -438,6 +440,53 @@ describe('devflare tokens --new --flags', () => {
 		expect(result.exitCode).toBe(0)
 		expect(Object.keys(createdBody(requests) ?? {})).toEqual(['name', 'policies'])
 		expect(requests.some((r) => r.path === `/accounts/${ACCOUNT_ID}/tokens/tok_new`)).toBe(false)
+	})
+
+	test('adds an IP filter to the fixed set, sends it, and reads it back', async () => {
+		const requests = installFakeCloudflare()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'ci', 'allow-ip': '203.0.113.7' }),
+			createLogger() as never,
+			{},
+			quietIO().io
+		)
+
+		expect(result).toEqual({ exitCode: 0, output: FAKE_SECRET })
+		expect(createdBody(requests)?.condition).toEqual({ request_ip: { in: ['203.0.113.7/32'] } })
+		expect(requests.some((r) => r.path === `/accounts/${ACCOUNT_ID}/tokens/tok_new`)).toBe(true)
+	})
+
+	test('deletes a token whose deny list Cloudflare did not store', async () => {
+		const requests = installFakeCloudflare({
+			storedTransform: ({ condition: _dropped, ...stored }) => stored
+		})
+		const logger = createLogger()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'denying', flags: 'D1_READ', 'deny-ip': '203.0.113.9' }),
+			logger as never,
+			{},
+			quietIO().io
+		)
+
+		expect(result).toEqual({ exitCode: 1 })
+		expect(requests.some((r) => r.method === 'DELETE')).toBe(true)
+		expect(rendered(logger)).toContain('denied IPs: asked for [203.0.113.9/32], stored []')
+		expect(rendered(logger)).not.toContain(FAKE_SECRET)
+	})
+
+	test('refuses a subdomain for --zones rather than widening to its parent zone', async () => {
+		const requests = installFakeCloudflare()
+		const logger = createLogger()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'routes', flags: 'WORKERS_ROUTES_WRITE', zones: 'api.uidini.com' }),
+			logger as never,
+			{},
+			quietIO().io
+		)
+
+		expect(result).toEqual({ exitCode: 1 })
+		expect(rendered(logger)).toContain('No zone named "api.uidini.com" is visible')
+		expect(requests.some((r) => r.method === 'POST')).toBe(false)
 	})
 
 	test('adds an expiry to the fixed set and reads the result back', async () => {
@@ -529,7 +578,85 @@ describe('devflare tokens: refusals before the bootstrap token is read', () => {
 		)
 
 		expect(result).toEqual({ exitCode: 1 })
-		expect(rendered(logger)).toContain('Unexpected argument D1_WRITE')
+		expect(rendered(logger)).toContain('1 unexpected argument(s): "D1_WRITE"')
+	})
+})
+
+describe('devflare tokens: a misplaced bootstrap token is never shown', () => {
+	const TOKEN_SHAPED = 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dCe0f'
+	const cases: Array<[string, ParsedArgs['options'], string[], string]> = [
+		['after --dry-run', { new: 'x', 'dry-run': TOKEN_SHAPED }, [], '--dry-run takes no value'],
+		[
+			'after --all-flags',
+			{ new: 'x', 'all-flags': TOKEN_SHAPED },
+			[],
+			'--all-flags takes no value'
+		],
+		['after --list', { list: TOKEN_SHAPED }, [], '--list takes no value'],
+		[
+			'as the --new name',
+			{ new: TOKEN_SHAPED },
+			[],
+			'The name after --new looks like an API token'
+		],
+		[
+			'as the --show name',
+			{ show: TOKEN_SHAPED },
+			[],
+			'The name after --show looks like an API token'
+		],
+		[
+			'as a second argument',
+			{ new: 'x', flags: 'D1_READ' },
+			[FAKE_BOOTSTRAP, TOKEN_SHAPED],
+			'1 unexpected argument(s): a value shaped like a token'
+		],
+		[
+			'as the --format value',
+			{ show: 'x', format: TOKEN_SHAPED },
+			[],
+			'--format must be "pretty" or "json".'
+		],
+		[
+			'among the flags',
+			{ new: 'x', flags: `D1_READ,${TOKEN_SHAPED}` },
+			[FAKE_BOOTSTRAP],
+			'a value shaped like a token (40 characters, not shown) matches no permission group'
+		]
+	]
+
+	for (const [label, options, args, message] of cases) {
+		test(`refuses one ${label} and does not print it`, async () => {
+			installFakeCloudflare()
+			const logger = createLogger()
+			const result = await runTokenCommand(
+				tokensCommand(options, args),
+				logger as never,
+				{},
+				quietIO().io
+			)
+
+			expect(result).toEqual({ exitCode: 1 })
+			expect(rendered(logger)).toContain(message)
+			expect(rendered(logger)).not.toContain(TOKEN_SHAPED)
+		})
+	}
+
+	test('refuses a list item a missing comma left behind, instead of sending it as the token', async () => {
+		const requests = installFakeCloudflare()
+		const stdin = new FakeStdin({ tty: true, typed: 'never-read\r' })
+		const logger = createLogger()
+		const result = await runTokenCommand(
+			tokensCommand({ new: 'r', flags: 'D1_READ' }, ['D1_WRITE']),
+			logger as never,
+			{},
+			createIO(stdin).io
+		)
+
+		expect(result).toEqual({ exitCode: 1 })
+		expect(rendered(logger)).toContain('Unexpected argument "D1_WRITE": it looks like a list item')
+		expect(stdin.resumed).toBe(false)
+		expect(requests).toEqual([])
 	})
 })
 
@@ -616,19 +743,21 @@ describe('devflare tokens: where the bootstrap token comes from', () => {
 		expect(rendered(empty)).toContain('Standard input held no bootstrap token.')
 	})
 
-	test('needs the token name on the command line when standard input held the token', async () => {
+	test('needs the token name on the command line with --token-stdin, and says so before reading it', async () => {
 		const requests = installFakeCloudflare()
+		const stdin = new FakeStdin({ tty: false, piped: 'fake-piped-token' })
 		const logger = createLogger()
 		const result = await runTokenCommand(
 			tokensCommand({ new: true, 'token-stdin': true }, []),
 			logger as never,
 			{},
-			createIO(new FakeStdin({ tty: false, piped: 'fake-piped-token' })).io
+			createIO(stdin).io
 		)
 
 		expect(result).toEqual({ exitCode: 1 })
 		expect(rendered(logger)).toContain('Name the token, e.g. --new preview')
-		expect(requests.some((r) => r.method === 'POST')).toBe(false)
+		expect(stdin.resumed).toBe(false)
+		expect(requests).toEqual([])
 	})
 })
 

@@ -94,11 +94,11 @@ export const MISC_HELP_PAGES: HelpPage[] = [
 			entry('--token-stdin', 'Read the bootstrap token from standard input instead of the prompt'),
 			entry(
 				'--flags <flag,…>',
-				'With `--new`, grant exactly these permission groups. A flag is the group’s Cloudflare name in capitals with underscores (`D1 Read` → `D1_READ`); `_EDIT` also matches the API’s `_WRITE` group'
+				'With `--new`, grant exactly these permission groups. A flag is the group’s Cloudflare name in capitals with underscores (`D1 Read` → `D1_READ`); `_EDIT` matches the API’s `_WRITE` group when no group is literally named Edit'
 			),
 			entry(
 				"--zones <zone,…> | '*'",
-				'Where zone-scoped flags apply: zone names (the bootstrap token then needs Zone Read) or zone ids, or every zone'
+				'Where zone-scoped flags apply: zone names (the bootstrap token then needs Zone Read) or zone ids, or every zone. A flag Cloudflare publishes for both the account and zones goes on these zones instead of the account'
 			),
 			entry(
 				'--workers <worker,…>',

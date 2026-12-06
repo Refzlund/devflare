@@ -282,7 +282,7 @@ export function resolvePermissionFlags(
 			rejected.push({
 				requested: request,
 				reason:
-					'manages API tokens, which Cloudflare does not let a token made by another token carry.',
+					'manages API tokens, which devflare leaves out of every token it makes: a token that can make tokens can make any token.',
 				suggestions: []
 			})
 			continue
@@ -320,27 +320,65 @@ export function resolvePermissionFlags(
 	return { resolved, rejected }
 }
 
-/** The resolved flags' groups, sorted by the resource each must be placed on. */
-function groupsByPlacement(
-	resolved: ResolvedPermissionFlag[]
-): Record<PermissionPlacement, AccountTokenPermissionGroup[]> {
-	const byPlacement: Record<PermissionPlacement, AccountTokenPermissionGroup[]> = {
-		account: [],
-		zones: [],
-		workers: []
-	}
-	for (const group of resolved.flatMap((flag) => flag.groups)) {
-		const scopes = scopesOf(group)
-		if (scopes.includes(ACCOUNT_SCOPE)) byPlacement.account.push(group)
-		if (scopes.includes(ZONE_SCOPE)) byPlacement.zones.push(group)
-		if (scopes.includes(WORKER_SCRIPT_SCOPE)) byPlacement.workers.push(group)
-	}
-	return byPlacement
+/** Where the resolved flags' groups go, and which flags cannot go anywhere without a list. */
+interface GroupPlacement {
+	byPlacement: Record<PermissionPlacement, AccountTokenPermissionGroup[]>
+	/** Flags that apply only to zones, so they need `--zones`. */
+	zoneOnlyFlags: string[]
+	/** Flags that apply only to single Workers, so they need `--workers`. */
+	workerFlags: string[]
 }
 
-/** The flag names of a set of groups, deduplicated, for messages. */
-function flagNamesOf(groups: AccountTokenPermissionGroup[]): string[] {
-	return Array.from(new Set(groups.map((group) => permissionFlagName(group.name))))
+/**
+ * @description Decide which resource each resolved flag's groups go on.
+ *
+ * A group that applies only to single Workers goes on the Workers. Of the rest, a flag that
+ * applies only to the account goes on the account and one that applies only to zones on the
+ * zones. A flag Cloudflare publishes for BOTH (one group listing both scopes, or two groups
+ * sharing a name) goes on the zones when zones are named and on the account otherwise, never
+ * on both, so naming zones can only narrow it.
+ *
+ * @param resolved - the resolved flags.
+ * @param zonesNamed - whether `--zones` was given.
+ */
+function placeGroups(resolved: ResolvedPermissionFlag[], zonesNamed: boolean): GroupPlacement {
+	const placement: GroupPlacement = {
+		byPlacement: { account: [], zones: [], workers: [] },
+		zoneOnlyFlags: [],
+		workerFlags: []
+	}
+
+	for (const flag of resolved) {
+		const isWorkerOnly = (group: AccountTokenPermissionGroup) => {
+			const scopes = scopesOf(group)
+			return (
+				scopes.includes(WORKER_SCRIPT_SCOPE) &&
+				!scopes.includes(ACCOUNT_SCOPE) &&
+				!scopes.includes(ZONE_SCOPE)
+			)
+		}
+		const workerGroups = flag.groups.filter(isWorkerOnly)
+		const rest = flag.groups.filter((group) => !isWorkerOnly(group))
+		const accountCapable = rest.filter((group) => scopesOf(group).includes(ACCOUNT_SCOPE))
+		const zoneCapable = rest.filter((group) => scopesOf(group).includes(ZONE_SCOPE))
+
+		if (workerGroups.length > 0) {
+			placement.byPlacement.workers.push(...workerGroups)
+			placement.workerFlags.push(flag.flag)
+		}
+
+		if (accountCapable.length > 0 && zoneCapable.length > 0) {
+			const target = zonesNamed ? 'zones' : 'account'
+			placement.byPlacement[target].push(...(zonesNamed ? zoneCapable : accountCapable))
+		} else if (zoneCapable.length > 0) {
+			placement.byPlacement.zones.push(...zoneCapable)
+			placement.zoneOnlyFlags.push(flag.flag)
+		} else if (accountCapable.length > 0) {
+			placement.byPlacement.account.push(...accountCapable)
+		}
+	}
+
+	return placement
 }
 
 /**
@@ -359,10 +397,10 @@ export function assertPlacementsNamed(
 	resolved: ResolvedPermissionFlag[],
 	named: { zones: boolean; workers: boolean }
 ): void {
-	const byPlacement = groupsByPlacement(resolved)
+	const { byPlacement, zoneOnlyFlags, workerFlags } = placeGroups(resolved, named.zones)
 
-	if (byPlacement.zones.length > 0 && !named.zones) {
-		const names = flagNamesOf(byPlacement.zones)
+	if (zoneOnlyFlags.length > 0 && !named.zones) {
+		const names = zoneOnlyFlags
 		throw new Error(
 			`${names.join(', ')} ${names.length === 1 ? 'applies' : 'apply'} to zones. Name them with ` +
 				"--zones <zone,…> (a zone name or id), or --zones '*' for every zone in the account."
@@ -373,8 +411,8 @@ export function assertPlacementsNamed(
 			'--zones names zones, but none of the flags applies to zones. Leave out --zones, or add the zone-scoped flags it was meant for.'
 		)
 	}
-	if (byPlacement.workers.length > 0 && !named.workers) {
-		const names = flagNamesOf(byPlacement.workers)
+	if (workerFlags.length > 0 && !named.workers) {
+		const names = workerFlags
 		throw new Error(
 			`${names.join(', ')} ${names.length === 1 ? 'applies' : 'apply'} to single Workers. Name them with --workers <worker,…> (a Worker name or script tag).`
 		)
@@ -391,10 +429,11 @@ export function assertPlacementsNamed(
  *
  * One `allow` policy per placement: account-scoped groups over the account,
  * zone-scoped groups over the zones selected, single-Worker groups over the
- * Workers selected. A group Cloudflare lists with several scopes goes in each
- * matching policy. Named zones are top-level keys, as Cloudflare's own
- * account-token example writes them; every zone in the account, and single
- * Workers, are nested under the account key.
+ * Workers selected. A flag published for both the account and zones goes on the
+ * zones when zones are selected and on the account otherwise (see `placeGroups`).
+ * Named zones are top-level keys, as Cloudflare's own account-token example
+ * writes them; every zone in the account, and single Workers, are nested under
+ * the account key.
  *
  * @param accountId - the account the token belongs to.
  * @param resolved - the resolved flags.
@@ -413,7 +452,7 @@ export function buildScopedTokenPolicies(
 		zones: selection.zones !== undefined,
 		workers: workerTags.length > 0
 	})
-	const byPlacement = groupsByPlacement(resolved)
+	const { byPlacement } = placeGroups(resolved, selection.zones !== undefined)
 
 	const accountResource = `${ACCOUNT_SCOPE}.${accountId}`
 	const policies: TokenCreatePolicy[] = []
@@ -513,7 +552,7 @@ export function parseTokenExpiry(value: string, now: Date): Date {
 		expiry = new Date(trimmed)
 	} else {
 		throw new Error(
-			`--expires takes a duration (12h, 30d, 8w), a date (2027-01-31) or a timestamp (2027-01-31T18:00:00Z); got "${trimmed}".`
+			`--expires takes a duration (12h, 30d, 8w), a date (2027-01-31) or a timestamp (2027-01-31T18:00:00Z); got ${quoteForMessage(trimmed)}.`
 		)
 	}
 
@@ -541,33 +580,137 @@ export function formatTokenInstant(instant: Date): string {
 }
 
 /**
- * @description Check and normalise one client-IP filter entry.
+ * @description Whether a value has the shape of an API token rather than of a name, flag, zone
+ * or address.
  *
- * A bare address becomes a single-address range (`/32` for IPv4, `/128` for IPv6):
- * Cloudflare's docs require CIDR notation for every entry.
+ * Used to keep a bootstrap token that landed in the wrong place on the command line out of
+ * error messages and token names. A Cloudflare token is a long run of URL-safe characters in
+ * mixed case; flags (`D1_READ`), zone names (`example.com`) and addresses never are.
+ *
+ * @param value - any value from the command line.
+ * @returns true for 32 or more of `[A-Za-z0-9_-]` holding both cases, or a value starting
+ *   with a `cf…_` prefix.
+ */
+export function looksLikeSecret(value: string): boolean {
+	const trimmed = value.trim()
+	if (/^cf[a-z]{1,3}_[A-Za-z0-9_-]{8,}$/.test(trimmed)) {
+		return true
+	}
+	return (
+		trimmed.length >= 32 &&
+		/^[A-Za-z0-9_-]+$/.test(trimmed) &&
+		/[a-z]/.test(trimmed) &&
+		/[A-Z]/.test(trimmed)
+	)
+}
+
+/**
+ * @description Quote a value for an error message, unless it looks like a secret.
+ *
+ * @param value - what the person typed.
+ * @returns `"value"`, or `a value shaped like a token (40 characters, not shown)`.
+ */
+export function quoteForMessage(value: string): string {
+	return looksLikeSecret(value)
+		? `a value shaped like a token (${value.trim().length} characters, not shown)`
+		: `"${value.trim()}"`
+}
+
+/** An IPv6 address as a 128-bit number. The address must already be valid. */
+function ipv6ToBigInt(address: string): bigint {
+	// The URL parser writes every valid IPv6 address in one canonical, all-hex form
+	// (an embedded IPv4 tail becomes two hextets), which leaves only `::` to expand.
+	const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1)
+	const [head, tail] = canonical.includes('::') ? canonical.split('::') : [canonical, undefined]
+	const headParts = head ? head.split(':') : []
+	const tailParts = tail ? tail.split(':') : []
+	const zeros = Array(8 - headParts.length - tailParts.length).fill('0')
+	const hextets = tail === undefined ? headParts : [...headParts, ...zeros, ...tailParts]
+	return hextets.reduce((value, hextet) => (value << 16n) | BigInt(`0x${hextet}`), 0n)
+}
+
+/** A 128-bit number as an IPv6 address, in the URL parser's canonical (RFC 5952) form. */
+function bigIntToIpv6(value: bigint): string {
+	const hextets = Array.from({ length: 8 }, (_, index) =>
+		((value >> BigInt((7 - index) * 16)) & 0xffffn).toString(16)
+	)
+	return new URL(`http://[${hextets.join(':')}]`).hostname.slice(1, -1)
+}
+
+/** An IPv4 address and prefix as numbers: the address, and the network it names. */
+function ipv4Network(address: string, prefix: number): { value: number; network: number } {
+	const value = address.split('.').reduce((total, octet) => total * 256 + Number(octet), 0)
+	const hostBits = 2 ** (32 - prefix)
+	return { value, network: Math.floor(value / hostBits) * hostBits }
+}
+
+/** A 32-bit number as a dotted IPv4 address. */
+function numberToIpv4(value: number): string {
+	return [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.')
+}
+
+/**
+ * @description Check one client-IP filter entry and write it in canonical CIDR form.
+ *
+ * A bare address becomes a single-address range (`/32` for IPv4, `/128` for IPv6), since
+ * Cloudflare's docs require CIDR notation, and IPv6 is lower-cased and compressed, so what
+ * is sent is what a read-back compares against. A range with bits set below its prefix
+ * (`203.0.113.7/24`) is refused rather than silently widened to its network.
  *
  * @param entry - an IPv4 or IPv6 address, or a CIDR range of either.
- * @returns the entry as a CIDR range.
- * @throws when the address is not valid, or the prefix length is out of range for its family.
+ * @returns the entry as a canonical CIDR range, e.g. `203.0.113.0/24`, `2001:db8::/32`.
+ * @throws when the address is not valid, the prefix length is out of range for its family, or
+ *   the address has host bits set below the prefix.
  */
 export function normalizeIpRange(entry: string): string {
 	const trimmed = entry.trim()
-	const [address, prefix, ...extra] = trimmed.split('/')
-	const family = isIP(address ?? '')
+	const [address = '', prefixText, ...extra] = trimmed.split('/')
+	const family = isIP(address)
 	if (family === 0 || extra.length > 0) {
-		throw new Error(`"${trimmed}" is not an IP address or CIDR range.`)
+		throw new Error(`${quoteForMessage(trimmed)} is not an IP address or CIDR range.`)
 	}
 
 	const maxPrefix = family === 4 ? 32 : 128
-	if (prefix === undefined) {
-		return `${address}/${maxPrefix}`
-	}
-
-	if (!/^\d{1,3}$/.test(prefix) || Number(prefix) > maxPrefix) {
+	if (
+		prefixText !== undefined &&
+		(!/^\d{1,3}$/.test(prefixText) || Number(prefixText) > maxPrefix)
+	) {
 		throw new Error(`"${trimmed}" has a prefix length outside 0–${maxPrefix}.`)
 	}
+	const prefix = prefixText === undefined ? maxPrefix : Number(prefixText)
 
-	return `${address}/${Number(prefix)}`
+	if (family === 4) {
+		const { value, network } = ipv4Network(address, prefix)
+		if (value !== network) {
+			throw new Error(
+				`"${trimmed}" has bits set below its /${prefix} prefix; the range it names is ${numberToIpv4(network)}/${prefix}, so write that.`
+			)
+		}
+		return `${numberToIpv4(value)}/${prefix}`
+	}
+
+	const value = ipv6ToBigInt(address)
+	const hostMask = (1n << BigInt(128 - prefix)) - 1n
+	if ((value & hostMask) !== 0n) {
+		throw new Error(
+			`"${trimmed}" has bits set below its /${prefix} prefix; the range it names is ${bigIntToIpv6(value & ~hostMask)}/${prefix}, so write that.`
+		)
+	}
+	return `${bigIntToIpv6(value)}/${prefix}`
+}
+
+/**
+ * The canonical form of an IP range read back from Cloudflare, for comparing with what was
+ * sent; an entry that does not parse is kept as written, so it still shows as a difference.
+ */
+function canonicalStoredRange(entry: string): string {
+	try {
+		return normalizeIpRange(entry)
+	} catch {
+		// RECOVER: a malformed stored entry cannot equal anything devflare sent, which is the
+		// comparison's answer; keeping its text makes the difference readable.
+		return entry.trim()
+	}
 }
 
 /**
@@ -659,7 +802,12 @@ function grantsOf(
 	const grants = new Set<string>()
 	for (const policy of policies) {
 		const effect = policy.effect ?? 'allow'
-		for (const resource of describeTokenResources(policy.resources ?? {})) {
+		const resources = describeTokenResources(policy.resources ?? {})
+		// A policy whose resources read as nothing still holds its groups somewhere; count each
+		// as a grant on an unreadable resource, so it shows as a difference rather than vanishing.
+		for (const resource of resources.length > 0
+			? resources
+			: ['a resource devflare could not read']) {
 			for (const group of policy.permissionGroups ?? []) {
 				grants.add(`${effect} ${group.id} on ${resource}`)
 			}
@@ -718,12 +866,12 @@ export function compareCreatedToken(
 	}
 
 	const askedIn = sortedSet(requested.condition?.request_ip.in)
-	const storedIn = sortedSet(stored.condition?.requestIpIn)
+	const storedIn = sortedSet(stored.condition?.requestIpIn?.map(canonicalStoredRange))
 	if (askedIn !== storedIn) {
 		differences.push(`allowed IPs: asked for [${askedIn}], stored [${storedIn}]`)
 	}
 	const askedNotIn = sortedSet(requested.condition?.request_ip.not_in)
-	const storedNotIn = sortedSet(stored.condition?.requestIpNotIn)
+	const storedNotIn = sortedSet(stored.condition?.requestIpNotIn?.map(canonicalStoredRange))
 	if (askedNotIn !== storedNotIn) {
 		differences.push(`denied IPs: asked for [${askedNotIn}], stored [${storedNotIn}]`)
 	}

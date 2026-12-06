@@ -69,13 +69,6 @@ export async function readBootstrapToken(
 	const positional = parsed.args[0]?.trim()
 	const fromStdin = parsed.options['token-stdin']
 
-	if (fromStdin !== undefined && fromStdin !== true) {
-		return {
-			kind: 'error',
-			message: `--token-stdin takes no value; "${fromStdin}" looks like an argument that belongs elsewhere.`
-		}
-	}
-
 	if (positional && fromStdin === true) {
 		return {
 			kind: 'error',

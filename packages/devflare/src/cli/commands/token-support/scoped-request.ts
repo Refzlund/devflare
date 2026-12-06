@@ -5,6 +5,7 @@ import {
 	type PermissionPlacement,
 	type PlacedPermissionGroup,
 	parseTokenExpiry,
+	quoteForMessage,
 	resolvePermissionFlags,
 	splitListOption,
 	type TokenCreateCondition,
@@ -126,11 +127,6 @@ export function readScopedTokenOptions(
 		typeof expiresValue === 'string' ? parseTokenExpiry(expiresValue, now) : undefined
 
 	const dryRun = options['dry-run']
-	if (dryRun !== undefined && dryRun !== true) {
-		throw new Error(
-			`--dry-run takes no value; "${dryRun}" looks like an argument that belongs elsewhere.`
-		)
-	}
 
 	const condition = buildIpCondition(allowIp, denyIp)
 	return {
@@ -172,7 +168,7 @@ function rejectionMessage(rejected: ReturnType<typeof resolvePermissionFlags>['r
 	const lines = rejected.map((rejection) => {
 		const hint =
 			rejection.suggestions.length > 0 ? ` Similar flags: ${rejection.suggestions.join(', ')}.` : ''
-		return `  ${rejection.requested} ${rejection.reason}${hint}`
+		return `  ${quoteForMessage(rejection.requested)} ${rejection.reason}${hint}`
 	})
 	return [
 		`${rejected.length === 1 ? 'This flag' : 'These flags'} cannot be used:`,
@@ -201,7 +197,7 @@ async function resolveZones(
 		const id = await lookups.findZoneId(value)
 		if (!id) {
 			throw new Error(
-				`No zone named ${value} is visible to the bootstrap token. Check the name (a zone-scoped permission covers a whole zone, so name the zone's apex), or pass the zone's id instead: the bootstrap token needs Zone Read to look names up.`
+				`No zone named ${quoteForMessage(value)} is visible to the bootstrap token. Check the name (a zone-scoped permission covers a whole zone, so name the zone's apex), or pass the zone's id instead: the bootstrap token needs Zone Read to look names up.`
 			)
 		}
 		ids.push(id)
@@ -230,7 +226,7 @@ async function resolveWorkers(
 		const script = scripts.find((candidate) => candidate.name === value)
 		if (!script) {
 			throw new Error(
-				`No Worker named ${value} is visible to the bootstrap token. A token can name only a Worker that exists. Check the name, or pass its script tag instead: the bootstrap token needs Workers Scripts Read to look names up.`
+				`No Worker named ${quoteForMessage(value)} is visible to the bootstrap token. A token can name only a Worker that exists. Check the name, or pass its script tag instead: the bootstrap token needs Workers Scripts Read to look names up.`
 			)
 		}
 		tags.push(script.tag)

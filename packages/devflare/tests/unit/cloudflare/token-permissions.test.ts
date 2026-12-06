@@ -6,9 +6,11 @@ import {
 	compareCreatedToken,
 	describeTokenResources,
 	formatTokenInstant,
+	looksLikeSecret,
 	normalizeIpRange,
 	parseTokenExpiry,
 	permissionFlagName,
+	quoteForMessage,
 	resolvePermissionFlags,
 	splitListOption
 } from '../../../src/cloudflare/token-permissions'
@@ -31,6 +33,8 @@ const CATALOG: AccountTokenPermissionGroup[] = [
 	{ id: 'g-routes-write', name: 'Workers Routes Write', scopes: [ZONE] },
 	{ id: 'g-dns-read', name: 'DNS Read', scopes: [ZONE] },
 	{ id: 'g-zone-dns-edit', name: 'Zone DNS Edit', scopes: [ZONE] },
+	{ id: 'g-zone-dns-write', name: 'Zone DNS Write', scopes: [ZONE] },
+	{ id: 'g-zone-settings-read', name: 'Zone Settings Read', scopes: [ACCOUNT, ZONE] },
 	{ id: 'g-analytics-read-account', name: 'Analytics Read', scopes: [ACCOUNT] },
 	{ id: 'g-analytics-read-zone', name: 'Analytics Read', scopes: [ZONE] },
 	{ id: 'g-worker-editor', name: 'Individual Workers Editor', scopes: [WORKER] },
@@ -87,11 +91,14 @@ describe('resolvePermissionFlags', () => {
 		expect(resolved.groups.map((group) => group.id)).toEqual(['g-d1-write'])
 	})
 
-	test('takes a group literally named Edit as typed, with no fallback', () => {
-		const [resolved] = resolveOrThrow(['ZONE_DNS_EDIT'])
-		expect(resolved.flag).toBe('ZONE_DNS_EDIT')
-		expect(resolved.aliasOf).toBeUndefined()
-		expect(resolved.groups.map((group) => group.id)).toEqual(['g-zone-dns-edit'])
+	test('takes a literal match over its Edit/Write counterpart when both exist', () => {
+		const [edit, write] = resolveOrThrow(['ZONE_DNS_EDIT', 'ZONE_DNS_WRITE'])
+		expect([edit.flag, edit.aliasOf, edit.groups.map((group) => group.id)]).toEqual([
+			'ZONE_DNS_EDIT',
+			undefined,
+			['g-zone-dns-edit']
+		])
+		expect(write.groups.map((group) => group.id)).toEqual(['g-zone-dns-write'])
 	})
 
 	test('keeps every group sharing a name, one per scope', () => {
@@ -132,7 +139,7 @@ describe('resolvePermissionFlags', () => {
 		expect(rejected.map((rejection) => [rejection.requested, rejection.reason])).toEqual([
 			[
 				'ACCOUNT_API_TOKENS_WRITE',
-				'manages API tokens, which Cloudflare does not let a token made by another token carry.'
+				'manages API tokens, which devflare leaves out of every token it makes: a token that can make tokens can make any token.'
 			],
 			[
 				'MEMBERSHIPS_READ',
@@ -212,13 +219,36 @@ describe('buildScopedTokenPolicies', () => {
 		expect(policies[0].resources).toEqual({ [`${ACCOUNT}.${ACCOUNT_ID}`]: { [`${ZONE}.*`]: '*' } })
 	})
 
-	test('puts a group with both scopes in both policies', () => {
-		const { policies } = buildScopedTokenPolicies(ACCOUNT_ID, resolveOrThrow(['ANALYTICS_READ']), {
+	test('puts a flag published for the account and zones on the account when no zones are named', () => {
+		for (const flag of ['ANALYTICS_READ', 'ZONE_SETTINGS_READ']) {
+			const { policies } = buildScopedTokenPolicies(ACCOUNT_ID, resolveOrThrow([flag]), {})
+			expect(policies.map((policy) => policy.resources)).toEqual([
+				{ [`${ACCOUNT}.${ACCOUNT_ID}`]: '*' }
+			])
+		}
+	})
+
+	test('puts it on the named zones ONLY when zones are named, two groups or one group with two scopes', () => {
+		const twoGroups = buildScopedTokenPolicies(ACCOUNT_ID, resolveOrThrow(['ANALYTICS_READ']), {
 			zones: { kind: 'ids', ids: ['zone-a'] }
 		})
-		expect(policies.map((policy) => policy.permission_groups)).toEqual([
-			[{ id: 'g-analytics-read-account' }],
-			[{ id: 'g-analytics-read-zone' }]
+		expect(twoGroups.policies).toEqual([
+			{
+				effect: 'allow',
+				resources: { [`${ZONE}.zone-a`]: '*' },
+				permission_groups: [{ id: 'g-analytics-read-zone' }]
+			}
+		])
+
+		const oneGroup = buildScopedTokenPolicies(ACCOUNT_ID, resolveOrThrow(['ZONE_SETTINGS_READ']), {
+			zones: { kind: 'ids', ids: ['zone-a'] }
+		})
+		expect(oneGroup.policies).toEqual([
+			{
+				effect: 'allow',
+				resources: { [`${ZONE}.zone-a`]: '*' },
+				permission_groups: [{ id: 'g-zone-settings-read' }]
+			}
 		])
 	})
 
@@ -293,8 +323,24 @@ describe('client-IP filter', () => {
 		expect(normalizeIpRange('2001:db8::/32')).toBe('2001:db8::/32')
 	})
 
+	test('writes IPv6 in canonical form, so what is sent is what a read-back compares', () => {
+		expect(normalizeIpRange('2001:DB8:0:0:0:0:0:1')).toBe('2001:db8::1/128')
+		expect(normalizeIpRange('2001:0db8::/32')).toBe('2001:db8::/32')
+		expect(normalizeIpRange('::ffff:203.0.113.7')).toBe('::ffff:cb00:7107/128')
+		expect(normalizeIpRange('0.0.0.0/0')).toBe('0.0.0.0/0')
+	})
+
+	test('refuses a range with bits set below its prefix and names the range it meant', () => {
+		expect(() => normalizeIpRange('203.0.113.7/24')).toThrow(
+			'"203.0.113.7/24" has bits set below its /24 prefix; the range it names is 203.0.113.0/24'
+		)
+		expect(() => normalizeIpRange('2001:db8::1/32')).toThrow('the range it names is 2001:db8::/32')
+	})
+
 	test('refuses what is not an address, and a prefix too long for its family', () => {
-		expect(() => normalizeIpRange('uidini.com')).toThrow('is not an IP address or CIDR range')
+		expect(() => normalizeIpRange('uidini.com')).toThrow(
+			'"uidini.com" is not an IP address or CIDR range'
+		)
 		expect(() => normalizeIpRange('203.0.113.0/33')).toThrow('prefix length outside 0–32')
 		expect(() => normalizeIpRange('203.0.113.0/24/1')).toThrow('is not an IP address')
 	})
@@ -304,6 +350,37 @@ describe('client-IP filter', () => {
 			request_ip: { in: ['203.0.113.7/32'], not_in: ['203.0.113.8/32'] }
 		})
 		expect(buildIpCondition([], [])).toBeUndefined()
+	})
+})
+
+describe('looksLikeSecret and quoteForMessage', () => {
+	const tokenShaped = 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7d'
+
+	test('recognise a token-shaped value and never quote it', () => {
+		expect(looksLikeSecret(tokenShaped)).toBe(true)
+		expect(looksLikeSecret('cfat_fake0123456789')).toBe(true)
+		expect(quoteForMessage(tokenShaped)).toBe(
+			'a value shaped like a token (36 characters, not shown)'
+		)
+		expect(quoteForMessage(tokenShaped)).not.toContain(tokenShaped)
+	})
+
+	test('quote flags, zone names, addresses and short names as typed', () => {
+		for (const value of [
+			'WORKERS_R2_STORAGE_BUCKET_ITEM_READ',
+			'workers_r2_storage_bucket_item_read',
+			'uidini.com',
+			'2001:db8::1',
+			'preview'
+		]) {
+			expect(looksLikeSecret(value)).toBe(false)
+			expect(quoteForMessage(value)).toBe(`"${value}"`)
+		}
+	})
+
+	test('keep a token-shaped value out of the IP and expiry messages', () => {
+		expect(() => normalizeIpRange(tokenShaped)).toThrow('a value shaped like a token')
+		expect(() => parseTokenExpiry(tokenShaped, new Date())).toThrow('a value shaped like a token')
 	})
 })
 
@@ -342,7 +419,7 @@ describe('compareCreatedToken', () => {
 		condition: { request_ip: { in: ['203.0.113.7/32'] } }
 	}
 
-	test('agrees when Cloudflare merged the policies and nested the zone under the account', () => {
+	test('agrees when Cloudflare nests the zone under the account and names the groups', () => {
 		expect(
 			compareCreatedToken(requested, {
 				id: 't',
@@ -361,6 +438,78 @@ describe('compareCreatedToken', () => {
 						permissionGroups: [{ id: 'g-routes-write', name: 'Workers Routes Write' }]
 					}
 				]
+			})
+		).toEqual([])
+	})
+
+	test('treats a deny policy on an asked-for grant as a difference', () => {
+		const allowOnly = { policies: [requested.policies[0]] }
+		expect(
+			compareCreatedToken(allowOnly, {
+				id: 't',
+				name: 'devflare-x',
+				policies: [
+					{
+						effect: 'deny',
+						resources: { [`${ACCOUNT}.acc`]: '*' },
+						permissionGroups: [{ id: 'g-d1-read' }]
+					}
+				]
+			})
+		).toEqual([
+			'missing: allow g-d1-read on account acc',
+			'not asked for: deny g-d1-read on account acc'
+		])
+	})
+
+	test('counts groups in a policy with no readable resource as extra, never as nothing', () => {
+		const allowOnly = { policies: [requested.policies[0]] }
+		const stored = {
+			id: 't',
+			name: 'devflare-x',
+			policies: [
+				{
+					effect: 'allow' as const,
+					resources: { [`${ACCOUNT}.acc`]: '*' },
+					permissionGroups: [{ id: 'g-d1-read' }]
+				},
+				{
+					effect: 'allow' as const,
+					resources: { [`${ACCOUNT}.acc`]: {} },
+					permissionGroups: [{ id: 'g-d1-write' }]
+				},
+				{ effect: 'allow' as const, permissionGroups: [{ id: 'g-queues-write' }] }
+			]
+		}
+		expect(compareCreatedToken(allowOnly, stored)).toEqual([
+			'not asked for: allow g-d1-write on a resource devflare could not read',
+			'not asked for: allow g-queues-write on a resource devflare could not read'
+		])
+	})
+
+	test('reads a lost deny list as a difference, and an IPv6 range Cloudflare re-spelled as none', () => {
+		const withDeny = {
+			policies: [requested.policies[0]],
+			condition: { request_ip: { in: ['2001:db8::1/128'], not_in: ['203.0.113.9/32'] } }
+		}
+		const base = {
+			id: 't',
+			name: 'devflare-x',
+			policies: [
+				{
+					effect: 'allow',
+					resources: { [`${ACCOUNT}.acc`]: '*' },
+					permissionGroups: [{ id: 'g-d1-read' }]
+				}
+			]
+		}
+		expect(
+			compareCreatedToken(withDeny, { ...base, condition: { requestIpIn: ['2001:DB8:0::1/128'] } })
+		).toEqual(['denied IPs: asked for [203.0.113.9/32], stored []'])
+		expect(
+			compareCreatedToken(withDeny, {
+				...base,
+				condition: { requestIpIn: ['2001:DB8:0::1/128'], requestIpNotIn: ['203.0.113.9/32'] }
 			})
 		).toEqual([])
 	})

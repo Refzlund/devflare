@@ -6454,7 +6454,7 @@ bunx --bun devflare ai
 
 `devflare tokens --new <name> --flags <flag,…>` makes a token with only the Cloudflare permission groups named, instead of Devflare’s fixed set. A flag is the group’s Cloudflare name in capitals with underscores: `D1 Read` is `D1_READ`, `Workers R2 Storage Write` is `WORKERS_R2_STORAGE_WRITE`. Devflare reads the names from Cloudflare’s permission-groups API each time, so `devflare tokens --list-flags` shows every flag the account offers, including groups Cloudflare added after this release.
 
-The Cloudflare dashboard says “Edit” where the API says “Write”, so a flag ending in `_EDIT` also matches the `_WRITE` group, and devflare prints which group it used. Each group goes on the resource it applies to: account groups on the account, zone groups on the zones named with `--zones`, single-Worker groups on the Workers named with `--workers`. A zone or Worker group with nothing named is refused, so a token never reaches every zone because a list was left out.
+The Cloudflare dashboard says “Edit” where the API says “Write”, so a flag ending in `_EDIT` matches the `_WRITE` group when no group is literally named `… Edit` (and the other way round), and devflare prints which group it used. Each group goes on the resource it applies to: account groups on the account, zone groups on the zones named with `--zones`, single-Worker groups on the Workers named with `--workers`. A flag Cloudflare publishes for both the account and zones goes on the named zones when `--zones` is given and on the account otherwise, never on both. A zone or Worker group with nothing named is refused, so a token never reaches every zone because a list was left out.
 
 `--expires` and `--allow-ip` / `--deny-ip` add an expiry and a client-IP filter, with or without `--flags`. A token made with any of these is read back from Cloudflare after it is created; when Cloudflare stored anything other than what was asked for, devflare deletes it again and shows no secret. `--dry-run` prints the create request instead of sending it, and `devflare tokens --show <name>` prints what a token may actually do, read back from Cloudflare.
 
@@ -6462,13 +6462,13 @@ The Cloudflare dashboard says “Edit” where the API says “Write”, so a fl
 
 - `--zones` takes zone names or ids, or `'*'` for every zone; `--workers` takes Worker names or script tags. Looking a name up needs the bootstrap token to read zones (Zone Read) or Workers (Workers Scripts Read); with only token management, pass ids.
 - `--expires` takes a duration (`12h`, `30d`, `8w`), a date (`2027-01-31`, the start of that day in UTC) or a timestamp with a time zone.
-- A bare address in `--allow-ip` or `--deny-ip` becomes a single-address range (`/32` or `/128`).
-- Cloudflare does not let a token made by another token manage tokens, so the Account API Tokens flags are refused.
+- A bare address in `--allow-ip` or `--deny-ip` becomes a single-address range (`/32` or `/128`), IPv6 is written in its canonical form, and a range with bits set below its prefix (`203.0.113.7/24`) is refused with the range it names. The IP filter is sent as `condition.request_ip`, the spelling of Cloudflare’s API schema and SDK; Cloudflare’s how-to page writes `request.ip`, and the read-back deletes the token if the filter did not stick.
+- The Account API Tokens flags are refused: a token that can make tokens can make any token, and devflare’s fixed set has always left them out.
 - Without `--flags`, `--new` keeps the fixed set exactly as before.
 
 > **Warning — Single-Worker roles rest on an undocumented resource key**
 >
-> Cloudflare’s Workers roles (Metadata Read-Only, Content Read-Only, Editor, Admin, added 2026-09-15) can be set through the API. The account-wide groups (`WORKERS_ADMIN`, `WORKERS_EDITOR`, …) are ordinary account flags. Scoping one to a named Worker needs a resource key that Cloudflare’s API reference does not document; devflare uses the key third parties report reading from dashboard-made tokens, `com.cloudflare.edge.worker.script.<script tag>` under the account, and the read-back deletes the token if Cloudflare stores anything else. Check `--list-flags` for the groups that list single Workers on your account.
+> Cloudflare’s Workers roles (Metadata Read-Only, Content Read-Only, Editor, Admin, added 2026-09-15) can be set through the API. The account-wide groups (`WORKERS_ADMIN`, `WORKERS_EDITOR`, …) are ordinary account flags. Scoping one to a named Worker needs a resource key that Cloudflare’s API reference does not document; devflare uses the key third parties report reading from dashboard-made tokens, `com.cloudflare.edge.worker.script.<script tag>` under the account, and the read-back deletes the token if Cloudflare stores anything else. Devflare also reads `com.cloudflare.edge.worker.script` as the scope that marks a single-Worker group, which is likewise unconfirmed: if `--list-flags` shows no group applying to “single Workers” on your account, `--workers` cannot be used there.
 
 ##### Example — A read-only token, a routes token, and a check
 

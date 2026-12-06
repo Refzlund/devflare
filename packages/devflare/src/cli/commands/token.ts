@@ -2,6 +2,7 @@ import type { ConsolaInstance } from 'consola'
 import { getPrimaryAccount } from '../../cloudflare/account'
 import { AuthenticationError, CloudflareAPIError } from '../../cloudflare/api'
 import { getWorkspaceAccountId } from '../../cloudflare/preferences'
+import { looksLikeSecret, quoteForMessage } from '../../cloudflare/token-permissions'
 import {
 	deleteAccountOwnedAPIToken,
 	filterDevflareManagedTokens,
@@ -122,6 +123,41 @@ function requestedOperationKinds(options: ParsedArgs['options']): Array<TokenOpe
 	].filter((kind): kind is TokenOperation['kind'] => kind !== null)
 }
 
+/** Options that take no value; the parser hands them the next word anyway when it is not a flag. */
+const BOOLEAN_OPTIONS = ['list', 'list-flags', 'delete-all', 'all-flags', 'dry-run', 'token-stdin']
+/** Options whose value is a comma-separated list, which a missing comma leaves a word behind. */
+const LIST_OPTIONS = ['flags', 'zones', 'workers', 'allow-ip', 'deny-ip']
+/** A word shaped like a list item, never like a token: a flag, a zone name, an address. */
+const LIST_ITEM_SHAPE = /^(?:[A-Z0-9]+(?:_[A-Z0-9]+)+|[a-z0-9]+(?:_[a-z0-9]+)+)$|[.:/]/
+
+/**
+ * A word on the command line that is in the wrong place, as a sentence; undefined when there
+ * is none. Never quotes a word that could be the bootstrap token.
+ */
+function findMisplacedArgument(parsed: ParsedArgs): string | undefined {
+	const { options } = parsed
+
+	const swallowed = BOOLEAN_OPTIONS.find((key) => typeof options[key] === 'string')
+	if (swallowed) {
+		return `--${swallowed} takes no value, so the word after it was read as one. Move it, or leave the bootstrap token out to be asked for it.`
+	}
+
+	const unexpectedArguments = parsed.args.slice(1)
+	if (unexpectedArguments.length > 0) {
+		return `${unexpectedArguments.length} unexpected argument(s): ${unexpectedArguments.map(quoteForMessage).join(', ')}. Separate list items with commas (--flags D1_READ,D1_WRITE), and give the bootstrap token at most once.`
+	}
+
+	// Without a positional token, a list item a missing comma left behind would be read as the
+	// bootstrap token and sent to Cloudflare; refuse a first argument shaped like one.
+	const first = parsed.args[0]
+	const listGiven = LIST_OPTIONS.some((key) => options[key] !== undefined)
+	if (first && listGiven && LIST_ITEM_SHAPE.test(first)) {
+		return `Unexpected argument "${first}": it looks like a list item, not a bootstrap token. Separate list items with commas (--flags D1_READ,D1_WRITE).`
+	}
+
+	return undefined
+}
+
 /**
  * The first option that cannot go with the chosen operation, as a sentence; undefined when
  * every option fits.
@@ -131,9 +167,9 @@ function findMisplacedOption(
 	operations: Array<TokenOperation['kind']>
 ): string | undefined {
 	const { options } = parsed
-	const unexpectedArguments = parsed.args.slice(1)
-	if (unexpectedArguments.length > 0) {
-		return `Unexpected argument ${unexpectedArguments.join(' ')}. Separate list items with commas (--flags D1_READ,D1_WRITE), and give the bootstrap token at most once.`
+	const misplacedArgument = findMisplacedArgument(parsed)
+	if (misplacedArgument) {
+		return misplacedArgument
 	}
 
 	if (options['all-flags'] && !operations.includes('new')) {
@@ -152,7 +188,30 @@ function findMisplacedOption(
 		return '--format can only be used together with --show or --list-flags.'
 	}
 	if (options.format !== undefined && options.format !== 'pretty' && options.format !== 'json') {
-		return `--format must be "pretty" or "json", received "${String(options.format)}".`
+		return '--format must be "pretty" or "json".'
+	}
+
+	return undefined
+}
+
+/**
+ * Why a chosen operation's token name cannot be used, as a sentence; undefined when it can.
+ * Refuses a name shaped like a token (a bootstrap token typed after `--new` would otherwise be
+ * printed and stored as a name), and a missing name when standard input holds the bootstrap
+ * token, so nothing is read before the refusal.
+ */
+function findUnusableName(operation: TokenOperation, parsed: ParsedArgs): string | undefined {
+	if (!('requestedName' in operation)) {
+		return undefined
+	}
+
+	if (operation.requestedName && looksLikeSecret(operation.requestedName)) {
+		return `The name after --${operation.kind} looks like an API token, so it is not used or shown. Give a short name, and leave the bootstrap token out to be asked for it.`
+	}
+
+	const needsName = operation.kind !== 'show'
+	if (needsName && !operation.requestedName && parsed.options['token-stdin'] === true) {
+		return `Name the token, e.g. --${operation.kind} preview: standard input holds the bootstrap token, so devflare cannot ask for the name.`
 	}
 
 	return undefined
@@ -183,21 +242,22 @@ function resolveTokenOperation(parsed: ParsedArgs): TokenOperation | string {
 		return 'Choose only one token operation at a time.'
 	}
 
-	switch (operations[0]) {
+	const operation = toOperation(operations[0], options)
+	return findUnusableName(operation, parsed) ?? operation
+}
+
+/** The operation of a kind, with its token name from the command line when it takes one. */
+function toOperation(kind: TokenOperation['kind'], options: ParsedArgs['options']): TokenOperation {
+	switch (kind) {
 		case 'new':
-			return { kind: 'new', requestedName: optionalName(options.new) }
 		case 'show':
-			return { kind: 'show', requestedName: optionalName(options.show) }
 		case 'roll':
-			return { kind: 'roll', requestedName: optionalName(options.roll) }
 		case 'delete':
-			return { kind: 'delete', requestedName: optionalName(options.delete) }
+			return { kind, requestedName: optionalName(options[kind]) }
 		case 'list':
-			return { kind: 'list' }
 		case 'list-flags':
-			return { kind: 'list-flags' }
 		case 'delete-all':
-			return { kind: 'delete-all' }
+			return { kind }
 	}
 }
 
@@ -463,7 +523,8 @@ function runOperation(
 /**
  * @description Run `devflare tokens`.
  *
- * Checks the command line first, so a mistake never costs a prompt for the secret; then
+ * Checks the command line's shape first, so a misplaced or malformed option never costs a
+ * prompt for the secret (a flag or zone name Cloudflare does not know is found only later); then
  * reads the bootstrap token (argument, `--token-stdin`, or a hidden prompt), picks the
  * account, and runs the operation.
  *
@@ -493,7 +554,7 @@ export async function runTokenCommand(
 	const requestedAccountId = getTrimmedStringOption(parsed.options, 'account')
 
 	try {
-		// Check the --new options before asking for the secret, so a typo costs nothing.
+		// Check the --new options' shape before asking for the secret.
 		const scoped: ScopedTokenOptions =
 			tokenOperation.kind === 'new'
 				? readScopedTokenOptions(parsed.options, io.now())
