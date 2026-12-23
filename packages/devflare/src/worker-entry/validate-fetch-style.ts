@@ -33,6 +33,12 @@ import type { DevflareRolldownOptions } from '../config/schema'
 import { probeFetchHandlerStyle } from './fetch-style-probe'
 import { looksLikeBuildArtifactPath } from './surface-paths'
 
+/**
+ * Modules that were accepted or warned about, for callers that ask with `once`.
+ * A refused module is not among them, so repairing it is enough.
+ */
+const settledSurfacePaths = new Set<string>()
+
 /** How the check loads the module and where it reports what it could not check. */
 export interface ValidateFetchHandlerStyleOptions {
 	/** The app directory. Defaults to the directory of the module itself. */
@@ -41,6 +47,15 @@ export interface ValidateFetchHandlerStyleOptions {
 	rolldownOptions?: DevflareRolldownOptions
 	/** Receives the warning for a module that could not be checked. Defaults to `console.warn`. */
 	onWarning?: (message: string) => void
+	/**
+	 * Skip a module this process has already accepted or warned about.
+	 *
+	 * For a dev server, which composes its worker anew on every reload: the check
+	 * bundles the module, which can take as long as the reload itself, and a
+	 * handler that loses its style during a session still fails its first request
+	 * with the same error. A build must always check, since nothing after it does.
+	 */
+	once?: boolean
 }
 
 /**
@@ -69,20 +84,25 @@ export async function validateFetchHandlerStyle(
 		return
 	}
 
+	if (options.once && settledSurfacePaths.has(fetchSurfacePath)) {
+		return
+	}
+
 	const cwd = options.cwd ?? dirname(fetchSurfacePath)
 	const result = await probeFetchHandlerStyle(fetchSurfacePath, {
 		cwd,
 		rolldownOptions: options.rolldownOptions
 	})
 
+	if (result.status === 'checked' && result.violation) {
+		throw new Error(result.violation)
+	}
+
+	settledSurfacePaths.add(fetchSurfacePath)
+
 	if (result.status === 'unknown') {
 		const warn = options.onWarning ?? ((message: string) => console.warn(message))
 		warn(uncheckedStyleWarning(relative(cwd, fetchSurfacePath), result.reason))
-		return
-	}
-
-	if (result.violation) {
-		throw new Error(result.violation)
 	}
 }
 

@@ -377,7 +377,8 @@ export function createDevServer(options: DevServerOptions): DevServer {
 			devInternalEmail: true,
 			outboundEmailEndpoint,
 			skipLocalSendEmailBindings: state.emailRuntime?.mode === 'live',
-			onWarning: logger && ((message) => logger.warn(message))
+			onWarning: logger && ((message) => logger.warn(message)),
+			checkFetchStyleOnce: true
 		})
 		state.mainWorkerScriptPath = composedMainEntry ? composedMainEntry : null
 

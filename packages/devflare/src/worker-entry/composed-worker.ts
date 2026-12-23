@@ -48,6 +48,12 @@ export interface PrepareComposedWorkerEntrypointOptions {
 	skipLocalSendEmailBindings?: boolean
 	/** Receives what could not be checked ahead of time. Defaults to `console.warn`. */
 	onWarning?: (message: string) => void
+	/**
+	 * Check a fetch module's handler style once per process instead of on every call.
+	 *
+	 * Set by the dev server, which calls this on every reload. A build leaves it unset.
+	 */
+	checkFetchStyleOnce?: boolean
 }
 
 /**
@@ -597,7 +603,8 @@ export async function prepareComposedWorkerEntrypoint(
 	await validateFetchHandlerStyle(surfacePaths.fetch, {
 		cwd,
 		rolldownOptions: resolvedConfig.rolldown?.options,
-		onWarning: options.onWarning
+		onWarning: options.onWarning,
+		once: options.checkFetchStyleOnce
 	})
 
 	const fs = await import('node:fs/promises')

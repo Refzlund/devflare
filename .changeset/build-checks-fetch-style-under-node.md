@@ -12,8 +12,9 @@ import was ignored, and the build ended in "Build complete!". Under Bun the same
 module that imports `cloudflare:workers`.
 
 The module is now bundled the way the worker itself is, with stand-ins for `cloudflare:*`, and
-checked in a thread of its own. So a build that used to pass can now be refused, but only for a
-worker whose every request already failed with this same error.
+checked in a thread of its own. `devflare dev` checks it when it starts, not on every reload. A
+build that used to pass can now be refused, but only for a worker whose every request already failed
+with this same error.
 
 A module that still cannot be loaded, for example because it uses a binding while it is being
 evaluated, does not fail the build. Devflare warns instead, naming the file, the reason and what to

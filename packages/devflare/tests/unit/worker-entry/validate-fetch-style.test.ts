@@ -7,7 +7,10 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
-import { validateFetchHandlerStyle } from '../../../src/worker-entry/validate-fetch-style'
+import {
+	type ValidateFetchHandlerStyleOptions,
+	validateFetchHandlerStyle
+} from '../../../src/worker-entry/validate-fetch-style'
 
 const tempDirs: string[] = []
 
@@ -22,9 +25,15 @@ function writeFetchModule(source: string): string {
 /**
  * Validate a module and collect what the check reported instead of deciding.
  */
-async function validate(filePath: string): Promise<string[]> {
+async function validate(
+	filePath: string,
+	options: ValidateFetchHandlerStyleOptions = {}
+): Promise<string[]> {
 	const warnings: string[] = []
-	await validateFetchHandlerStyle(filePath, { onWarning: (message) => warnings.push(message) })
+	await validateFetchHandlerStyle(filePath, {
+		...options,
+		onWarning: (message) => warnings.push(message)
+	})
 	return warnings
 }
 
@@ -116,6 +125,32 @@ describe('validateFetchHandlerStyle — fires', () => {
 	})
 })
 
+describe('validateFetchHandlerStyle — what a module may lean on', () => {
+	// Vite builds `import.meta.env` in; a guess that picked the other branch would
+	// refuse a worker that works.
+	test('reads import.meta.env as a production build does', async () => {
+		const filePath = writeFetchModule(
+			'const accepted = (event: any) => new Response("ok")\n' +
+				'const ambiguous = (request: any, env: any) => new Response("ok")\n' +
+				'export const fetch = import.meta.env.PROD ? accepted : ambiguous\n'
+		)
+
+		await expectAccepted(filePath)
+	})
+
+	test("leaves a config's own define for import.meta.url alone", async () => {
+		const filePath = writeFetchModule(
+			'export const fetch = (request: any, env: any) => new Response(import.meta.url)\n'
+		)
+
+		await expect(
+			validate(filePath, {
+				rolldownOptions: { transform: { define: { 'import.meta.url': '"https://example.com/"' } } }
+			})
+		).rejects.toThrow(/Ambiguous 2-argument fetch handler/)
+	})
+})
+
 describe('validateFetchHandlerStyle — a module devflare cannot load', () => {
 	const ambiguousHandler = `export const fetch = (request: any, env: any) => new Response('ok')\n`
 
@@ -175,6 +210,29 @@ describe('validateFetchHandlerStyle — a module devflare cannot load', () => {
 		await Bun.sleep(50)
 	})
 
+	test('a build checks and warns every time', async () => {
+		const filePath = writeFetchModule(`throw new Error('needs a real binding')\n`)
+		expect(await validate(filePath)).toHaveLength(1)
+		expect(await validate(filePath)).toHaveLength(1)
+
+		writeFileSync(filePath, ambiguousHandler)
+		await expect(validate(filePath)).rejects.toThrow(/Ambiguous 2-argument fetch handler/)
+	})
+
+	test('a dev server warns once, but is refused until the handler is repaired', async () => {
+		const unloadable = writeFetchModule(`throw new Error('needs a real binding')\n`)
+		expect(await validate(unloadable, { once: true })).toHaveLength(1)
+		expect(await validate(unloadable, { once: true })).toEqual([])
+
+		const ambiguous = writeFetchModule(ambiguousHandler)
+		const refusal = /Ambiguous 2-argument fetch handler/
+		await expect(validate(ambiguous, { once: true })).rejects.toThrow(refusal)
+		await expect(validate(ambiguous, { once: true })).rejects.toThrow(refusal)
+
+		writeFileSync(ambiguous, `export const fetch = (event: any) => new Response('ok')\n`)
+		expect(await validate(ambiguous, { once: true })).toEqual([])
+	})
+
 	test('leaves no bundle behind, whether the module loads or not', async () => {
 		const loads = writeFetchModule(`export const fetch = (event: any) => new Response('ok')\n`)
 		const fails = writeFetchModule(`throw new Error('needs a real binding')\n`)
@@ -183,7 +241,7 @@ describe('validateFetchHandlerStyle — a module devflare cannot load', () => {
 
 		for (const filePath of [loads, fails]) {
 			const left = readdirSync(join(dirname(filePath), '.devflare', 'worker-entrypoints'))
-			expect(left.filter((name) => name.endsWith('.mjs'))).toEqual([])
+			expect(left).toEqual([])
 		}
 	})
 })

@@ -25,7 +25,7 @@ const tempDirs: string[] = []
 /**
  * @description Builds a worker with one Durable Object from a fetch module's source.
  * @param executable - the host that runs the CLI
- * @param workerSource - the source of `src/worker.ts`, which may import `./helper`
+ * @param workerSource - the source of `src/worker.ts`, which may import `./helper` and `./legacy.cjs`
  * @returns the CLI's exit code and everything it printed
  */
 async function build(
@@ -55,6 +55,10 @@ async function build(
 			`import { DurableObject } from 'cloudflare:workers'\nexport class Room extends DurableObject {}\n`
 		),
 		writeFile(join(projectDir, 'src', 'helper.ts'), `export const greeting: string = 'hello'\n`),
+		writeFile(
+			join(projectDir, 'src', 'legacy.cjs'),
+			`exports.Emitter = require('events').EventEmitter\n`
+		),
 		writeFile(join(projectDir, 'src', 'worker.ts'), workerSource)
 	])
 
@@ -96,6 +100,27 @@ export async function fetch(request: Request, env: unknown): Promise<Response> {
 		TEST_TIMEOUT_MS
 	)
 
+	// Bun has `self`, and `require` and `import.meta.env` in an ES module. Node has none of them.
+	test(
+		'refuses it in a module that leans on what only one host has',
+		async () => {
+			const { exitCode, output } = await build(
+				executable,
+				`import { Emitter } from './legacy.cjs'
+const isDev = import.meta.env.DEV
+const emitter = new Emitter()
+self.addEventListener('unhandledrejection', () => {})
+export async function fetch(request: Request, env: unknown): Promise<Response> {
+	return new Response(String([isDev, emitter]))
+}`
+			)
+
+			expect(output).toContain('Ambiguous 2-argument fetch handler')
+			expect(exitCode).toBe(1)
+		},
+		TEST_TIMEOUT_MS
+	)
+
 	test(
 		'builds the same handler once it declares its style, without a remark',
 		async () => {
@@ -122,6 +147,7 @@ export const fetch = defineFetchHandler(
 			const { exitCode, output } = await build(
 				executable,
 				`import { env } from 'cloudflare:workers'
+console.log('printed by the module')
 const statement = env.DB.prepare('select 1')
 export async function fetch(request: Request, env: unknown): Promise<Response> {
 	return new Response(String(statement))
@@ -130,6 +156,7 @@ export async function fetch(request: Request, env: unknown): Promise<Response> {
 
 			expect(output).toContain('Could not check the fetch handler in src/worker.ts')
 			expect(output).toContain('defineFetchHandler(fn')
+			expect(output).not.toContain('printed by the module')
 			expect(output).toContain('Build complete!')
 			expect(exitCode).toBe(0)
 		},

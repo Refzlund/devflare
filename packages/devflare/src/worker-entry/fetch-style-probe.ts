@@ -23,6 +23,7 @@
 import { randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { Worker } from 'node:worker_threads'
+import { dirname, resolve } from 'pathe'
 import type { InputOptions, Plugin as RolldownPlugin } from 'rolldown'
 import {
 	matchesExternalOption,
@@ -40,6 +41,7 @@ import { generatedDir } from '../utils/generated-dir'
 const PROBE_TIMEOUT_MS = 30_000
 
 const PROBE_ENTRY_ID = 'devflare:fetch-style-probe'
+const PROBE_PRELUDE_ID = 'devflare:fetch-style-probe-prelude'
 const VIRTUAL_ID_PREFIX = '\0devflare-fetch-style-probe:'
 
 /**
@@ -68,6 +70,42 @@ export function waitUntil() {}
 	'cloudflare:email': 'export class EmailMessage {}'
 }
 
+/**
+ * What Vite puts in place of `import.meta.env` for a production build. Bun would
+ * answer with its environment, and Node has nothing there.
+ */
+const IMPORT_META_ENV = JSON.stringify({ MODE: 'production', PROD: true, DEV: false, SSR: true })
+
+/**
+ * @description The module evaluated before the one under test: it evens out what
+ * Node, Bun and workerd offer, and keeps console output out of devflare's own.
+ *
+ * The silencing is done here rather than with the thread's `stdout`/`stderr`
+ * options, which Bun before 1.3.6 answers with a printed stack trace. `require`
+ * is what a bundled CommonJS dependency calls for a Node builtin; an ES module
+ * has one in Bun and none in Node. The bundle's path is written out, because a
+ * config may define `import.meta.url` as something else.
+ *
+ * @param bundlePath - absolute path of the bundle
+ * @returns JavaScript source
+ */
+function probePreludeSource(bundlePath: string): string {
+	return `
+import { createRequire } from 'node:module'
+
+for (const [name, member] of Object.entries(console)) {
+	if (typeof member === 'function') console[name] = () => {}
+}
+
+globalThis.require ??= createRequire(${JSON.stringify(bundlePath)})
+globalThis.self ??= globalThis
+globalThis.addEventListener ??= () => {}
+globalThis.caches ??= {}
+globalThis.HTMLRewriter ??= class HTMLRewriter {}
+globalThis.WebSocketPair ??= class WebSocketPair {}
+`
+}
+
 /** What the probe found out about one fetch surface. */
 export type FetchStyleProbeResult =
 	/** The module loaded. `violation` is the runtime's own error text, or `null` when it accepts. */
@@ -85,8 +123,9 @@ export interface FetchStyleProbeOptions {
 
 /**
  * @description Loads a fetch surface module and runs the runtime's 2-argument
- * check on its handler. The answer does not depend on the host running devflare.
- * Side effect: writes a temporary bundle and removes it again.
+ * check on its handler. Node and Bun load the same bundle, so they agree on every
+ * module that uses nothing only one of them has.
+ * Side effect: writes a temporary directory and removes it again.
  * @param fetchSurfacePath - absolute path of the module
  * @param options - how to bundle it
  * @returns the check's result; a module that cannot be bundled or evaluated is
@@ -96,13 +135,16 @@ export async function probeFetchHandlerStyle(
 	fetchSurfacePath: string,
 	options: FetchStyleProbeOptions
 ): Promise<FetchStyleProbeResult> {
-	const fs = await import('node:fs/promises')
-	// `.mjs`, because the app's package.json may say its `.js` files are CommonJS.
-	const bundlePath = generatedDir(
+	// → GOTCHA: a directory of its own per probe. Bun before 1.5 remembers what a
+	//   directory held when it first loaded something from it, and does not find
+	//   the bundle of a second probe beside the first one's.
+	const probeDir = generatedDir(
 		options.cwd,
 		'worker-entrypoints',
-		`fetch-style-probe-${randomUUID()}.mjs`
+		`fetch-style-probe-${randomUUID()}`
 	)
+	// `.mjs`, because the app's package.json may say its `.js` files are CommonJS.
+	const bundlePath = resolve(probeDir, 'probe.mjs')
 
 	try {
 		await writeProbeBundle(fetchSurfacePath, bundlePath, options)
@@ -110,7 +152,22 @@ export async function probeFetchHandlerStyle(
 	} catch (error) {
 		return { status: 'unknown', reason: describeError(error) }
 	} finally {
-		await fs.rm(bundlePath, { force: true })
+		await removeProbeDirectory(probeDir)
+	}
+}
+
+/**
+ * @description Removes a probe's directory. One that stays locked is left where
+ * it is, with a process warning: it harms nothing, and the answer is already known.
+ * @param probeDir - absolute path of the directory
+ */
+async function removeProbeDirectory(probeDir: string): Promise<void> {
+	const fs = await import('node:fs/promises')
+
+	try {
+		await fs.rm(probeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+	} catch (error) {
+		process.emitWarning(`[devflare] Could not remove ${probeDir}: ${describeError(error)}`)
 	}
 }
 
@@ -127,14 +184,14 @@ async function writeProbeBundle(
 	options: FetchStyleProbeOptions
 ): Promise<void> {
 	const fs = await import('node:fs/promises')
-	const bundleDir = generatedDir(options.cwd, 'worker-entrypoints')
-	await fs.mkdir(bundleDir, { recursive: true })
+	const probeDir = dirname(bundlePath)
+	await fs.mkdir(probeDir, { recursive: true })
 
 	const { inputOptions } = resolveWorkerCompatibleRolldownConfig({
 		cwd: options.cwd,
 		inputFile: PROBE_ENTRY_ID,
 		outFile: bundlePath,
-		alias: await resolveInternalAliasMap(bundleDir),
+		alias: await resolveInternalAliasMap(probeDir),
 		platform: 'browser',
 		rolldownOptions: options.rolldownOptions,
 		defaultTsconfigMode: 'if-present'
@@ -144,8 +201,12 @@ async function writeProbeBundle(
 	const bundle = await rolldown({
 		...inputOptions,
 		external: bundlingCloudflareModules(inputOptions.external),
-		plugins: [createProbePlugin(fetchSurfacePath), inputOptions.plugins],
+		plugins: [createProbePlugin(fetchSurfacePath, bundlePath), inputOptions.plugins],
 		shimMissingExports: true,
+		transform: {
+			...inputOptions.transform,
+			define: { 'import.meta.env': IMPORT_META_ENV, ...inputOptions.transform?.define }
+		},
 		// The worker's own bundle reports what is worth reporting.
 		logLevel: 'silent'
 	})
@@ -171,13 +232,15 @@ function bundlingCloudflareModules(external: InputOptions['external']): InputOpt
 /**
  * @description Serves the probe's entry and the stand-ins for `cloudflare:*`.
  * @param fetchSurfacePath - absolute path of the module under test
+ * @param bundlePath - absolute path the bundle is written to
  * @returns the rolldown plugin
  */
-function createProbePlugin(fetchSurfacePath: string): RolldownPlugin {
+function createProbePlugin(fetchSurfacePath: string, bundlePath: string): RolldownPlugin {
 	return {
 		name: 'devflare-fetch-style-probe',
 		resolveId(id) {
-			const isVirtual = id === PROBE_ENTRY_ID || id.startsWith('cloudflare:')
+			const isVirtual =
+				id === PROBE_ENTRY_ID || id === PROBE_PRELUDE_ID || id.startsWith('cloudflare:')
 			return isVirtual ? `${VIRTUAL_ID_PREFIX}${id}` : null
 		},
 		load(id) {
@@ -186,12 +249,13 @@ function createProbePlugin(fetchSurfacePath: string): RolldownPlugin {
 			}
 
 			const virtualId = id.slice(VIRTUAL_ID_PREFIX.length)
-			const code =
-				virtualId === PROBE_ENTRY_ID
-					? probeEntrySource(fetchSurfacePath)
-					: (CLOUDFLARE_MODULE_SOURCES[virtualId] ?? 'export {}')
-
-			return { code, moduleType: 'js' }
+			if (virtualId === PROBE_ENTRY_ID) {
+				return { code: probeEntrySource(fetchSurfacePath), moduleType: 'js' }
+			}
+			if (virtualId === PROBE_PRELUDE_ID) {
+				return { code: probePreludeSource(bundlePath), moduleType: 'js' }
+			}
+			return { code: CLOUDFLARE_MODULE_SOURCES[virtualId] ?? 'export {}', moduleType: 'js' }
 		}
 	}
 }
@@ -208,6 +272,7 @@ function createProbePlugin(fetchSurfacePath: string): RolldownPlugin {
  */
 function probeEntrySource(fetchSurfacePath: string): string {
 	return `
+import '${PROBE_PRELUDE_ID}'
 import { parentPort } from 'node:worker_threads'
 import * as surface from ${JSON.stringify(fetchSurfacePath.replace(/\\/g, '/'))}
 import { assertExplicit2ArgStyle, resolveFetchHandler } from 'devflare/runtime'
@@ -243,8 +308,7 @@ parentPort.postMessage({ violation: findViolation() })
  * @returns the answer
  */
 async function runProbeBundle(bundlePath: string): Promise<FetchStyleProbeResult> {
-	// `stdout`/`stderr` keep what the module prints out of devflare's own output.
-	const worker = new Worker(bundlePath, { stdout: true, stderr: true })
+	const worker = new Worker(bundlePath)
 	let timer: ReturnType<typeof setTimeout> | undefined
 
 	try {
@@ -262,8 +326,12 @@ async function runProbeBundle(bundlePath: string): Promise<FetchStyleProbeResult
 			)
 		})
 	} finally {
-		clearTimeout(timer)
+		// → GOTCHA: in this order. In older Bun (seen up to 1.3.10) a worker that is
+		//   being ended does not keep the process alive; with the timer gone as well,
+		//   the process ends right here, mid-build, with exit code 0. No test sees
+		//   that: the suite runs on a Bun where either order works.
 		await worker.terminate()
+		clearTimeout(timer)
 	}
 }
 

@@ -181,7 +181,8 @@ export async function prepareWorkspaceApp(
 		devInternalEmail: true,
 		...(input.outboundEmailEndpoint ? { outboundEmailEndpoint: input.outboundEmailEndpoint } : {}),
 		...(input.skipLocalSendEmailBindings ? { skipLocalSendEmailBindings: true } : {}),
-		onWarning: logger && ((message) => logger.warn(message))
+		onWarning: logger && ((message) => logger.warn(message)),
+		checkFetchStyleOnce: true
 	})
 	const mainWorkerScriptPath = composedMainEntry ?? null
 
