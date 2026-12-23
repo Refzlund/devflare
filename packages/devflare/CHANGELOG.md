@@ -1,5 +1,49 @@
 # devflare
 
+## 1.0.0-next.114
+
+### Patch Changes
+
+- 0714e72: `devflare build` and `devflare dev` now judge a two-argument `fetch` handler the same whether they
+  run under Node or Bun. A handler that takes two arguments has to declare its style
+  (`defineFetchHandler(fn, { style: 'worker' })` or `{ style: 'resolve' }`), and one that does not is
+  refused at build time, because the worker would fail every request. Under Node, which is what an
+  installed `devflare` runs on, that check mostly never ran: Node could not import the handler's
+  module (a bare Windows path, an import without its extension, `cloudflare:workers`), the failed
+  import was ignored, and the build ended in "Build complete!". Under Bun the same happened to a
+  module that imports `cloudflare:workers`.
+  
+  The module is now bundled the way the worker itself is, with stand-ins for `cloudflare:*`, and
+  checked in a thread of its own. `devflare dev` checks it when it starts, not on every reload. A
+  build that used to pass can now be refused, but only for a worker whose every request already failed
+  with this same error.
+  
+  A module that still cannot be loaded, for example because it uses a binding while it is being
+  evaluated, does not fail the build. Devflare warns instead, naming the file, the reason and what to
+  declare.
+- 04e9d9f: A Durable Object class listed in a migration's `new_sqlite_classes` now runs `ctx.storage.sql`,
+  and so one-transaction SQL writes through `ctx.storage.transactionSync`, under
+  `createTestContext()` and `devflare dev`, as it does once deployed. Until now Devflare asked
+  Miniflare for SQLite-backed storage only for a class with a `durable_object` container, so every
+  other SQLite class had its SQL hidden locally (`SQL is not enabled for this Durable Object class`)
+  while the deploy, which already copies `new_sqlite_classes` into the Wrangler config, had it on.
+  
+  The migrations decide, replayed in order the way Miniflare replays them: within one migration,
+  deleted classes, then renamed ones, then `new_classes`, then `new_sqlite_classes`. So a SQLite
+  class renamed by a later migration keeps SQL under its new name, and a `new_classes` class keeps
+  SQL hidden, as it does on Cloudflare. A class behind the test harness's generated RPC wrapper is
+  matched by its configured name. In `createTestContext()`, a referenced worker's Durable Objects
+  follow that worker's own migrations, whether reached through a `ref()` service binding or a
+  cross-worker Durable Object binding; so does a service-bound worker's under `devflare dev`
+  without Vite.
+  
+  An inconsistent migration list still loads, as before; Cloudflare refuses it at deploy. Locally,
+  renaming or deleting a class no earlier migration introduced changes nothing, and introducing a
+  class that already exists keeps the backend it was first introduced with, as a deployed class does.
+  
+  Not covered yet: a referenced worker's Durable Objects under the Vite plugin (`vite dev`) keep SQL
+  hidden, and migrations kept only in `wrangler.passthrough` are not read locally.
+
 ## 1.0.0-next.113
 
 ### Minor Changes
