@@ -480,7 +480,7 @@ export const configurationDocsPart1: DocPage[] = [
 				bullets: [
 					'Use `.env` and `.env.dev` for config-time inputs. Devflare reads those files itself from the config directory upward, with closer files winning and `.env` overriding `.env.dev` in the same directory.',
 					'Use `vars` for values that should compile into Worker-facing output, including nested typed values produced by `env.NAME` descriptors.',
-					'Use `secrets` to declare runtime secret binding names, not to store those secret values in config. Today that is mostly schema and type metadata: the schema accepts `{ required: false }`, but generated env typing still treats declared secrets as present and Devflare does not currently turn that flag into a separate deploy-time guarantee.',
+					'Use `secrets` to declare runtime secret binding names, not to store those secret values in config. The required names go into the Wrangler config, and Wrangler refuses an upload in which one is neither set already nor given with `devflare deploy --secrets-file`. `{ required: false }` leaves a name out of that check, but generated env typing still treats it as present.',
 					'Use `.env.example` to document config-time inputs for the team instead of leaving those values to memory or chat scrollback.'
 				],
 				callouts: [

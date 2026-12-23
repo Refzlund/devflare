@@ -2963,7 +2963,7 @@ The replace-arrays rule is the one most likely to surprise someone arriving from
 
 - Use `.env` and `.env.dev` for config-time inputs. Devflare reads those files itself from the config directory upward, with closer files winning and `.env` overriding `.env.dev` in the same directory.
 - Use `vars` for values that should compile into Worker-facing output, including nested typed values produced by `env.NAME` descriptors.
-- Use `secrets` to declare runtime secret binding names, not to store those secret values in config. Today that is mostly schema and type metadata: the schema accepts `{ required: false }`, but generated env typing still treats declared secrets as present and Devflare does not currently turn that flag into a separate deploy-time guarantee.
+- Use `secrets` to declare runtime secret binding names, not to store those secret values in config. The required names go into the Wrangler config, and Wrangler refuses an upload in which one is neither set already nor given with `devflare deploy --secrets-file`. `{ required: false }` leaves a name out of that check, but generated env typing still treats it as present.
 - Use `.env.example` to document config-time inputs for the team instead of leaving those values to memory or chat scrollback.
 
 > **Warning — Do not let every string become an environment variable by reflex**
@@ -6045,6 +6045,24 @@ Production deploys also clear preview-scope overrides like `DEVFLARE_PREVIEW_BRA
 bunx --bun devflare build --env production
 bunx --bun devflare deploy --prod
 bunx --bun devflare deploy --production --message "Release 1" --tag release-1
+```
+
+#### Ship code and secrets as one version
+
+`--secrets-file <path>` uploads a Worker's secrets with its code, so new code never runs without its new secret. It is Wrangler's own option: Devflare checks that the file is there before it builds anything, passes the path on, and never opens the file or prints a value.
+
+##### Key points
+
+- The file is a JSON object of strings, or `.env` lines.
+- Deleting a line from the file does not remove the secret. The upload adds and replaces, and never removes: a secret the file leaves out, or sets to `null` in JSON, keeps the value the Worker already had. Remove one with `wrangler secret delete <NAME> --name <worker>`.
+- A bare `--preview` uploads a version of the production Worker itself, and later uploads inherit secrets from earlier ones. Give it no secrets that production must not end up with.
+- In `.env` format, quote a value that contains `#`. Unquoted, the rest of it is read as a comment and the shortened value is uploaded.
+- Keep the file out of the repository and out of the directory `assets` serves, and do not give it a name that starts with `.env`, because Devflare and Bun read such files as config-time input.
+
+##### Example — Deploy with a secrets file
+
+```bash
+bunx --bun devflare deploy --prod --secrets-file production.secrets.json
 ```
 
 #### Preflight tools

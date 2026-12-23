@@ -41,6 +41,7 @@ import {
 	summarizeDeployResourceNames
 } from './deploy/prepare'
 import { resolveLocalWranglerExecutable } from './deploy/runtime'
+import { describeUploadedSecrets, resolveSecretsFile } from './deploy/secrets-file'
 import {
 	describeMissingUploadEvidence,
 	readWranglerUploadReport,
@@ -79,6 +80,7 @@ export async function runDeployCommand(
 	let rolloutPercentage: number | undefined
 	let rolloutPreviousVersionId: string | undefined
 	let requireFreshProductionDeployment = false
+	let secretsFilePath: string | undefined
 	let resolvedPreviewScopeName = process.env.DEVFLARE_PREVIEW_BRANCH?.trim() || undefined
 	const theme = createCliTheme(parsed.options)
 
@@ -111,6 +113,11 @@ export async function runDeployCommand(
 		resolvedPreviewScopeName =
 			previewScopeName || process.env.DEVFLARE_PREVIEW_BRANCH?.trim() || undefined
 		requireFreshProductionDeployment = !preview && shouldRequireFreshProductionDeployment()
+		secretsFilePath = await resolveSecretsFile(
+			resolvedParsed.options,
+			cwd,
+			(await getDependencies()).fs
+		)
 
 		return await withTemporaryEnvironment(deployTarget.envOverrides, async () => {
 			resolvedPreviewScopeName =
@@ -145,6 +152,12 @@ export async function runDeployCommand(
 							}.`,
 							theme
 						)
+					)
+				}
+				if (secretsFilePath) {
+					logLine(
+						logger,
+						dim(`Would upload the secrets in ${secretsFilePath} with the version.`, theme)
 					)
 				}
 				const deploymentStrategyMessage = describeDeploymentStrategy(deploymentStrategy)
@@ -338,6 +351,10 @@ export async function runDeployCommand(
 
 			if (deployTag?.trim()) {
 				wranglerArgs.push('--tag', deployTag.trim())
+			}
+
+			if (secretsFilePath) {
+				wranglerArgs.push('--secrets-file', secretsFilePath)
 			}
 
 			// → KEY: `inherit` keeps Wrangler's live upload/asset progress in front
@@ -814,14 +831,19 @@ export async function runDeployCommand(
 				exitCode: 0
 			})
 			logger.success('Deployed successfully!')
-			if (!preview && !isBranchScopedPreviewDeployment) {
+			if (secretsFilePath) {
+				logLine(
+					logger,
+					dim(describeUploadedSecrets(secretsFilePath, prepared.config.name, preview), theme)
+				)
+			} else if (!preview && !isBranchScopedPreviewDeployment) {
 				logLine(
 					logger,
 					dim(
-						'Runtime secrets: set production secret values with `wrangler secret put` or the ' +
-							'Cloudflare dashboard. Devflare manages local secret values (`devflare secrets ' +
-							'--local`) and emits Secrets Store references only — it never sends secret values ' +
-							'to Cloudflare.',
+						'Runtime secrets: set production secret values with `--secrets-file <path>`, ' +
+							'`wrangler secret put` or the Cloudflare dashboard. Without `--secrets-file` ' +
+							'Devflare sends no secret values to Cloudflare: `devflare secrets --local` manages ' +
+							'local ones, and deploy emits Secrets Store references only.',
 						theme
 					)
 				)

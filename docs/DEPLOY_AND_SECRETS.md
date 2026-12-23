@@ -5,7 +5,8 @@ Cloudflare account: **which resources it auto-provisions**, what happens when a
 deploy fails part-way through, how `--dry-run` describes a deploy without
 touching anything, how preview/branch deploys are scoped and cleaned up, and
 where the **secrets boundary** sits (Devflare manages local-dev secret values
-and remote binding wiring; it never transmits secret values to Cloudflare).
+and remote binding wiring; the one way it uploads Worker secrets is a file you
+name with `devflare deploy --secrets-file`).
 
 For the per-binding local/remote support split see
 [CLOUDFLARE_SUPPORT_MATRIX.md](./CLOUDFLARE_SUPPORT_MATRIX.md). For the public
@@ -325,8 +326,9 @@ Warnings from both stages are surfaced through the logger.
 
 ### The boundary: `devflare secrets` is local-only
 
-**`devflare secrets` manages local-dev secret values only. There is no remote
-secret-push path anywhere in Devflare.**
+**`devflare secrets` manages local-dev secret values only.** It has no remote
+counterpart. The only command that uploads Worker secrets is
+[`devflare deploy --secrets-file`](#secrets-that-ship-with-a-version-devflare-deploy---secrets-file).
 
 - Every `devflare secrets` operation (write, `--list`, `--delete`) requires the
   `--local` flag. Without it the command prints `Local Secrets Store commands
@@ -337,13 +339,60 @@ secret-push path anywhere in Devflare.**
 - The local values are injected into Miniflare for `devflare dev`, so the same
   binding names resolve offline.
 
-Devflare deliberately does **not** transmit secret values to Cloudflare. The
+The local values are never transmitted to Cloudflare. (`vars` are not secrets:
+they are uploaded as plain text, values that came from `env.NAME` included.) The
 compiler emits Secrets Store **binding references** into the wrangler config —
 these carry `store_id` and `secret_name` only, never a value.
 
+### Secrets that ship with a version: `devflare deploy --secrets-file`
+
+```
+devflare deploy --prod --secrets-file production.secrets.json
+```
+
+puts the code and the secrets online as **one version**, so there is no moment
+in which new code runs without its new secret. The old version keeps its old
+values, also while a `--percentage` rollout splits traffic between the two.
+
+The option is Wrangler's own, with the same name and meaning. Devflare checks
+that the file is there **before** it builds or provisions anything, then passes
+the path to `wrangler deploy` (or to `wrangler versions upload` for a bare
+`--preview` and for `--percentage`). It never opens the file, so it cannot print
+a value.
+
+The file is a JSON object of strings, or `.env` lines. What to know about it
+(checked against Wrangler 4.149):
+
+- **Deleting a line from the file does not remove the secret.** The upload adds
+  and replaces, and never removes: a secret the file leaves out keeps the value
+  the Worker already had, and so does one set to `null` in JSON. To remove one,
+  run `wrangler secret delete <NAME> --name <worker>`, which deploys the change
+  at once.
+- **Secrets given to a bare `--preview` can reach production.** That upload is a
+  version of the production Worker itself, and Wrangler has each upload inherit
+  the secrets it does not mention from the version before. Which version counts
+  as "before" when the last one was never deployed is not something Cloudflare
+  documents, so do not put staging values there. A named preview
+  (`--preview <name>`) that deploys a Worker of its own does not have this
+  problem.
+- **In `.env` format, quote a value that contains `#`.** Unquoted, everything
+  from the `#` on is a comment, and the shortened value is uploaded without a
+  word. JSON has no such trap.
+- **A name that is also in `vars` becomes the secret** in that upload. Do not
+  declare it in both places.
+- **Other names are not checked.** A misspelt one is uploaded as a secret nobody
+  reads. List the names a Worker needs in the config's `secrets`, and Wrangler
+  refuses an upload in which a required one is neither in the file nor already
+  set.
+- Keep the file out of the repository and out of the directory `assets` serves,
+  and do not give it a name that starts with `.env`, because Devflare and Bun
+  read such files as config-time input.
+- The reusable GitHub deploy action has no input for it. Put the option in its
+  `deploy-command`.
+
 ### Remote secrets workflow
 
-Because Devflare does not manage remote secret material, populate the Cloudflare
+Because Devflare does not manage the remote Secrets Store's contents, populate the Cloudflare
 Secrets Store out-of-band:
 
 1. Create the store and its secret values using the Cloudflare dashboard or the
@@ -359,12 +408,15 @@ The `secrets:` config field is a **manifest of expected secret names**
 validation aid, compiled into a `{ required: [...] }` list.
 
 The boundary in one line: **Devflare owns local-dev secret values and remote
-binding wiring; it never sends secret values to Cloudflare.**
+binding wiring; the only Worker secrets it uploads are those in a file you name
+with `--secrets-file`.**
 
 After a successful **production** deploy, `devflare deploy` prints a one-line
 reminder of this boundary — that production runtime secret *values* are set with
-`wrangler secret put` or the Cloudflare dashboard, while Devflare emits Secrets
-Store references only. The same pointer is shown in `devflare secrets --help`.
+`--secrets-file`, `wrangler secret put` or the Cloudflare dashboard, while
+Devflare otherwise emits Secrets Store references only. After a deploy with
+`--secrets-file` it instead says that Wrangler was given the file's secrets, that
+the others are still set, and how to remove one. The same pointer is shown in `devflare secrets --help`.
 
 ### Per-environment secret scoping
 

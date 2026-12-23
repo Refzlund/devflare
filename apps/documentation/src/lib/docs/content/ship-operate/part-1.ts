@@ -669,6 +669,27 @@ bunx --bun devflare deploy --production --message "Release 1" --tag release-1`
 				]
 			},
 			{
+				id: 'secrets-file',
+				title: 'Ship code and secrets as one version',
+				paragraphs: [
+					"`--secrets-file <path>` uploads a Worker's secrets with its code, so new code never runs without its new secret. It is Wrangler's own option: Devflare checks that the file is there before it builds anything, passes the path on, and never opens the file or prints a value."
+				],
+				snippets: [
+					{
+						title: 'Deploy with a secrets file',
+						language: 'bash',
+						code: String.raw`bunx --bun devflare deploy --prod --secrets-file production.secrets.json`
+					}
+				],
+				bullets: [
+					'The file is a JSON object of strings, or `.env` lines.',
+					'Deleting a line from the file does not remove the secret. The upload adds and replaces, and never removes: a secret the file leaves out, or sets to `null` in JSON, keeps the value the Worker already had. Remove one with `wrangler secret delete <NAME> --name <worker>`.',
+					'A bare `--preview` uploads a version of the production Worker itself, and later uploads inherit secrets from earlier ones. Give it no secrets that production must not end up with.',
+					'In `.env` format, quote a value that contains `#`. Unquoted, the rest of it is read as a comment and the shortened value is uploaded.',
+					'Keep the file out of the repository and out of the directory `assets` serves, and do not give it a name that starts with `.env`, because Devflare and Bun read such files as config-time input.'
+				]
+			},
+			{
 				id: 'preflight',
 				title: 'Preflight tools',
 				bullets: [

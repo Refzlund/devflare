@@ -233,6 +233,7 @@ export const CORE_HELP_PAGES: HelpPage[] = [
 			'devflare deploy --preview <name> [--config <path>] [--build <path>] [--message <text>] [--tag <text>]',
 			'devflare deploy --preview [--config <path>] [--build <path>] [--branch-name <branch>] [--message <text>] [--tag <text>]',
 			'devflare deploy --prod --percentage <n> [--version <current-version-id>] [--config <path>] [--message <text>]',
+			'devflare deploy --prod --secrets-file <path>',
 			'devflare deploy --prod --dry-run [--config <path>]',
 			'devflare deploy --preview <name> --dry-run [--config <path>]',
 			'devflare deploy --preview --dry-run [--config <path>]'
@@ -271,6 +272,10 @@ export const CORE_HELP_PAGES: HelpPage[] = [
 				'--version <id>',
 				'With --percentage, the currently-live version id that keeps the remaining traffic (otherwise Wrangler distributes it)'
 			),
+			entry(
+				'--secrets-file <path>',
+				"Upload the secrets in this file (JSON or `.env` format) with the version, through Wrangler's option of the same name"
+			),
 			entry('--debug', 'Print stack traces when deployment orchestration fails')
 		],
 		examples: [
@@ -299,11 +304,16 @@ export const CORE_HELP_PAGES: HelpPage[] = [
 			entry(
 				'devflare deploy --prod --percentage 10',
 				'Upload a new version and route 10% of production traffic to it (canary)'
+			),
+			entry(
+				'devflare deploy --prod --secrets-file production.secrets.json',
+				'Put code and secrets online as one version'
 			)
 		],
 		notes: [
 			'`devflare deploy` without an explicit target is rejected from the CLI so production and preview destinations stay unmistakable.',
 			'`--percentage <n>` performs a Cloudflare gradual deployment: Devflare runs `wrangler versions upload` (no traffic shift) and then `wrangler versions deploy <new-version-id>@<n> --yes`, routing n% of production traffic to the new version. Pass `--version <id>` to keep the remaining traffic on a specific currently-live version; otherwise Wrangler distributes the rest. To advance an existing rollout (e.g. 10% → 50% → 100%) without re-uploading, drive `wrangler versions deploy` directly. `--percentage` is production-only and rejected with `--preview`.',
+			'`--secrets-file <path>` works with every target. Devflare passes the path to Wrangler and never opens the file or prints a value. The upload only adds and replaces: a secret the file leaves out keeps its value, and so does one set to `null` in JSON, so deleting a line from the file does not remove the secret. Remove one with `wrangler secret delete <NAME> --name <worker>`. A bare `--preview` uploads to the production Worker itself, so give it no secrets that production must not inherit. In a `.env` file, quote a value that contains `#`.',
 			'`--prod` / `--production` clear preview-scope environment overrides such as `DEVFLARE_PREVIEW_BRANCH` so production deploys stay pointed at stable Worker names.',
 			'Named preview deploys automatically provision preview-scoped resources before building and deploying.',
 			'When a build artifact still contains name-based bindings, deploy resolves or provisions the concrete Cloudflare resources and rewrites the generated Wrangler config with the IDs Wrangler requires.',
@@ -347,7 +357,7 @@ export const CORE_HELP_PAGES: HelpPage[] = [
 		notes: [
 			'Local values are stored in `.devflare/secrets.local.json`, which is ignored by the repository template.',
 			'Command output prints store/name references only; it does not echo secret values.',
-			'Runtime secrets are local-only here: set production secret values with `wrangler secret put` or the Cloudflare dashboard. Devflare never sends secret values to Cloudflare — deploy emits Secrets Store references only.'
+			'Runtime secrets are local-only here: set production secret values with `devflare deploy --secrets-file <path>`, `wrangler secret put` or the Cloudflare dashboard. This command never sends secret values to Cloudflare, and without `--secrets-file` deploy emits Secrets Store references only.'
 		]
 	},
 	{

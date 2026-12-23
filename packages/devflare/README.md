@@ -292,7 +292,8 @@ Secrets Store has full local support through Miniflare wiring, local
 read-only from Worker code: write values through the CLI, keep config to store
 IDs and secret names, and let dev/test runs seed Miniflare from
 `.devflare/secrets.local.json`. Devflare does not read, provision, or sync
-remote account secret values.
+remote account secret values. (A Worker's own secrets are something else:
+`devflare deploy --secrets-file <path>` uploads them with the code, as one version.)
 
 ### Workflows local simulation stance
 
