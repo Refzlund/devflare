@@ -376,7 +376,8 @@ export function createDevServer(options: DevServerOptions): DevServer {
 		const composedMainEntry = await prepareComposedWorkerEntrypoint(cwd, state.config, undefined, {
 			devInternalEmail: true,
 			outboundEmailEndpoint,
-			skipLocalSendEmailBindings: state.emailRuntime?.mode === 'live'
+			skipLocalSendEmailBindings: state.emailRuntime?.mode === 'live',
+			onWarning: logger && ((message) => logger.warn(message))
 		})
 		state.mainWorkerScriptPath = composedMainEntry ? composedMainEntry : null
 

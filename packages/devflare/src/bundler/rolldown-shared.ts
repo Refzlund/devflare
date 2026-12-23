@@ -65,7 +65,10 @@ function matchesExternalPattern(pattern: ExternalPattern, id: string): boolean {
 	return pattern === id
 }
 
-function matchesExternalOption(
+/**
+ * Whether rolldown would treat an id as external under an `external` option of any form.
+ */
+export function matchesExternalOption(
 	option: ExternalOption | undefined,
 	id: string,
 	parentId: string | undefined,

@@ -180,7 +180,8 @@ export async function prepareWorkspaceApp(
 	const composedMainEntry = await prepareComposedWorkerEntrypoint(appCwd, config, undefined, {
 		devInternalEmail: true,
 		...(input.outboundEmailEndpoint ? { outboundEmailEndpoint: input.outboundEmailEndpoint } : {}),
-		...(input.skipLocalSendEmailBindings ? { skipLocalSendEmailBindings: true } : {})
+		...(input.skipLocalSendEmailBindings ? { skipLocalSendEmailBindings: true } : {}),
+		onWarning: logger && ((message) => logger.warn(message))
 	})
 	const mainWorkerScriptPath = composedMainEntry ?? null
 

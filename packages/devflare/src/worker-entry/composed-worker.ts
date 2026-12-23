@@ -46,6 +46,8 @@ export interface PrepareComposedWorkerEntrypointOptions {
 	 * send and Devflare must not shadow it.
 	 */
 	skipLocalSendEmailBindings?: boolean
+	/** Receives what could not be checked ahead of time. Defaults to `console.warn`. */
+	onWarning?: (message: string) => void
 }
 
 /**
@@ -592,7 +594,11 @@ export async function prepareComposedWorkerEntrypoint(
 
 	// Build/dev-time guard: fail fast on an ambiguous unmarked 2-arg fetch
 	// handler now (dev start / build), instead of waiting for the first request.
-	await validateFetchHandlerStyle(surfacePaths.fetch)
+	await validateFetchHandlerStyle(surfacePaths.fetch, {
+		cwd,
+		rolldownOptions: resolvedConfig.rolldown?.options,
+		onWarning: options.onWarning
+	})
 
 	const fs = await import('node:fs/promises')
 	const entryDir = generatedDir(cwd, 'worker-entrypoints')

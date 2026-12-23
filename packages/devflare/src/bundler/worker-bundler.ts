@@ -36,7 +36,13 @@ async function resolveInternalModuleEntry(relativeCandidates: string[]): Promise
 	return null
 }
 
-async function resolveInternalAliasMap(outDir: string): Promise<Record<string, string>> {
+/**
+ * What a worker bundle resolves `devflare`, `devflare/runtime` and `debug` to: devflare's own
+ * modules, wherever this copy of it runs from.
+ *
+ * Side effect: writes the `debug` stand-in into `outDir`, which must exist.
+ */
+export async function resolveInternalAliasMap(outDir: string): Promise<Record<string, string>> {
 	const debugShimPath = await ensureDebugShim(outDir)
 	const runtimeEntry = await resolveInternalModuleEntry([
 		'../runtime/index.ts',

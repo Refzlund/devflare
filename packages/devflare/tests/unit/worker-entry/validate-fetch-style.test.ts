@@ -2,10 +2,10 @@
 // Build/dev-time fetch handler style validation tests
 // =============================================================================
 
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import { validateFetchHandlerStyle } from '../../../src/worker-entry/validate-fetch-style'
 
@@ -17,6 +17,22 @@ function writeFetchModule(source: string): string {
 	const filePath = join(dir, `fetch-${Math.random().toString(36).slice(2)}.ts`)
 	writeFileSync(filePath, source)
 	return filePath
+}
+
+/**
+ * Validate a module and collect what the check reported instead of deciding.
+ */
+async function validate(filePath: string): Promise<string[]> {
+	const warnings: string[] = []
+	await validateFetchHandlerStyle(filePath, { onWarning: (message) => warnings.push(message) })
+	return warnings
+}
+
+/**
+ * Accepted means CHECKED and accepted: a module that never loaded is not refused either.
+ */
+async function expectAccepted(filePath: string): Promise<void> {
+	expect(await validate(filePath)).toEqual([])
 }
 
 afterEach(() => {
@@ -59,13 +75,124 @@ describe('validateFetchHandlerStyle — fires', () => {
 			/Ambiguous 2-argument fetch handler/
 		)
 	})
+
+	// Neither Bun nor Node can import `cloudflare:workers`, so importing the source
+	// file left the most ordinary Durable Object worker unchecked on both.
+	test('throws for a module that also exports a Durable Object class', async () => {
+		const filePath = writeFetchModule(
+			`import { DurableObject, env } from 'cloudflare:workers'\n` +
+				`import { NonRetryableError } from 'cloudflare:workflows'\n` +
+				`import { connect } from 'cloudflare:sockets'\n` +
+				'const region = env.REGION\n' +
+				'class Fault extends NonRetryableError {}\n' +
+				'export class Room extends DurableObject {}\n' +
+				'export const fetch = (request: any, env: any) => new Response(String([region, Fault, connect]))\n'
+		)
+
+		await expect(validate(filePath)).rejects.toThrow(/Ambiguous 2-argument fetch handler/)
+	})
+
+	test('throws for a handler imported from a sibling without its extension', async () => {
+		const siblingPath = writeFetchModule(
+			`export const fetch = (request: any, env: any) => new Response('ok')\n`
+		)
+		const filePath = join(dirname(siblingPath), 'entry.ts')
+		writeFileSync(filePath, `export { fetch } from './${basename(siblingPath, '.ts')}'\n`)
+
+		await expect(validate(filePath)).rejects.toThrow(/Ambiguous 2-argument fetch handler/)
+	})
+
+	test("bundles the module with the config's own rolldown options", async () => {
+		const targetPath = writeFetchModule(
+			`export const fetch = (request: any, env: any) => new Response('ok')\n`
+		)
+		const filePath = writeFetchModule(`export { fetch } from '#handler'\n`)
+
+		await expect(
+			validateFetchHandlerStyle(filePath, {
+				rolldownOptions: { resolve: { alias: { '#handler': targetPath } } }
+			})
+		).rejects.toThrow(/Ambiguous 2-argument fetch handler/)
+	})
+})
+
+describe('validateFetchHandlerStyle — a module devflare cannot load', () => {
+	const ambiguousHandler = `export const fetch = (request: any, env: any) => new Response('ok')\n`
+
+	test('is not refused, and the warning names the file, the reason and what to declare', async () => {
+		const filePath = writeFetchModule(
+			`throw new Error('needs a real binding')\n${ambiguousHandler}`
+		)
+
+		const warnings = await validate(filePath)
+
+		expect(warnings).toHaveLength(1)
+		expect(warnings[0]).toContain(basename(filePath))
+		expect(warnings[0]).toContain('needs a real binding')
+		expect(warnings[0]).toContain("defineFetchHandler(fn, { style: 'worker' })")
+		expect(warnings[0]).toContain("defineFetchHandler(fn, { style: 'resolve' })")
+	})
+
+	test('warns on the console when the caller takes no warnings', async () => {
+		const filePath = writeFetchModule(`throw new Error('needs a real binding')\n`)
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+
+		try {
+			await validateFetchHandlerStyle(filePath)
+			expect(warn).toHaveBeenCalledTimes(1)
+			expect(warn.mock.calls[0]?.[0]).toContain('needs a real binding')
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
+	test('warns when an import cannot be resolved', async () => {
+		const filePath = writeFetchModule(`import './not-there'\n${ambiguousHandler}`)
+
+		const [warning, ...others] = await validate(filePath)
+
+		expect(warning).toContain('not-there')
+		// The bundler colours its messages; a log or a CI page should not have to.
+		expect(warning).not.toContain('\u001b')
+		expect(others).toEqual([])
+	})
+
+	// The module runs in a thread of its own, so what it does there stays there.
+	test('warns when the module ends its process instead of loading', async () => {
+		const filePath = writeFetchModule(`process.exit(3)\n${ambiguousHandler}`)
+
+		expect(await validate(filePath)).toEqual([expect.stringContaining('never finished loading')])
+	})
+
+	test('is unaffected by a rejection the module leaves unhandled', async () => {
+		const filePath = writeFetchModule(
+			`void Promise.reject(new Error('left behind'))\n` +
+				`export const fetch = (event: any) => new Response('ok')\n`
+		)
+
+		await validate(filePath)
+		// Long enough for a leaked rejection to reach this process.
+		await Bun.sleep(50)
+	})
+
+	test('leaves no bundle behind, whether the module loads or not', async () => {
+		const loads = writeFetchModule(`export const fetch = (event: any) => new Response('ok')\n`)
+		const fails = writeFetchModule(`throw new Error('needs a real binding')\n`)
+		await validate(loads)
+		await validate(fails)
+
+		for (const filePath of [loads, fails]) {
+			const left = readdirSync(join(dirname(filePath), '.devflare', 'worker-entrypoints'))
+			expect(left.filter((name) => name.endsWith('.mjs'))).toEqual([])
+		}
+	})
 })
 
 describe('validateFetchHandlerStyle — no false positives', () => {
 	test('passes for a 1-arg fetch handler', async () => {
 		const filePath = writeFetchModule(`export const fetch = (event: any) => new Response('ok')\n`)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('passes for a 3-arg worker-style fetch handler', async () => {
@@ -73,7 +200,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 			`export const fetch = (request: any, env: any, ctx: any) => new Response('ok')\n`
 		)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('passes for a 2-arg handler marked via defineFetchHandler({ style: worker })', async () => {
@@ -82,7 +209,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 				`export const fetch = defineFetchHandler((request: any, env: any) => new Response('ok'), { style: 'worker' })\n`
 		)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('passes for a 2-arg handler marked via defineFetchHandler({ style: resolve })', async () => {
@@ -91,7 +218,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 				`export const handle = defineFetchHandler((event: any, resolve: any) => resolve(event), { style: 'resolve' })\n`
 		)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('passes for a sequence(...) composition', async () => {
@@ -103,7 +230,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 				')\n'
 		)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('passes for an idiomatic 3-arg export default { fetch } worker object', async () => {
@@ -111,7 +238,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 			`export default { fetch: (request: any, env: any, ctx: any) => new Response('ok') }\n`
 		)
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 
 	test('is a no-op when there is no fetch surface path', async () => {
@@ -127,7 +254,7 @@ describe('validateFetchHandlerStyle — no false positives', () => {
 	test('is a no-op for a module with no fetch export', async () => {
 		const filePath = writeFetchModule('export const unrelated = 1\n')
 
-		await expect(validateFetchHandlerStyle(filePath)).resolves.toBeUndefined()
+		await expectAccepted(filePath)
 	})
 })
 

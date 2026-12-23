@@ -403,7 +403,9 @@ export async function prepareBuildArtifacts(
 
 	logLine(logger, `Building: ${config.name}`)
 
-	const composedMainEntry = await prepareComposedWorkerEntrypoint(cwd, config, environment)
+	const composedMainEntry = await prepareComposedWorkerEntrypoint(cwd, config, environment, {
+		onWarning: (message) => logger.warn(message)
+	})
 	const deps = await getDependencies()
 	const viteProject = resolveEffectiveViteProject(
 		await detectViteProject(cwd, deps.fs as unknown as Parameters<typeof detectViteProject>[1]),
