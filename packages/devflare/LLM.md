@@ -3563,7 +3563,7 @@ export default defineConfig({
 	name: 'docs-site',
 	bindings: {
 		// The subscription's destination. Declared here so the same deploy
-		// creates it first — a subscription cannot create its own queue.
+		// creates it first: a subscription cannot create its own queue.
 		queues: { EMAIL_EVENTS: { consumer: 'email-events' } }
 	},
 	eventSubscriptions: [
