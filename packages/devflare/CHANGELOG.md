@@ -1,5 +1,30 @@
 # devflare
 
+## 1.0.0-next.116
+
+### Minor Changes
+
+- 49d83b8: An option a command doesn't know is refused before anything runs, and the exit code is 1. Until now it
+  was skipped without a word, so `devflare deploy --prod --dryrun` deployed. The message names the option
+  that was probably meant. It also covers `--env=production`: a value follows its option after a space.
+  
+  This can stop a script that passes an option devflare never read, such as `devflare dev --env preview`.
+  Taking the option out changes nothing about what the command did.
+
+### Patch Changes
+
+- 49d83b8: On Windows with Node 25, a command that had worked could end with "Assertion failed:
+  !(handle->flags & UV_HANDLE_CLOSING)" and exit code 127, because Node aborts when a program tells it to
+  exit right after a request. devflare now lets Node end by itself and keeps the command's own exit code. A
+  command that leaves something open is still ended, after a second.
+  
+  Wrangler can end that way too. `devflare deploy` called such a deploy failed although it was live. It now
+  believes what Wrangler wrote down: a recorded upload without a recorded failure counts, with a warning.
+  A failed deploy also says why Wrangler failed, or which code it ended with.
+- 49d83b8: `devflare deploy --prod --build <path>` no longer reports drift only because the build was made without
+  `--env`: that is the production target by another name. And the drift message no longer says that
+  `--force` is needed. It never was; the deploy goes on with the build it was given.
+
 ## 1.0.0-next.115
 
 ### Minor Changes
