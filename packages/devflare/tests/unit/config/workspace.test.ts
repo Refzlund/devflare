@@ -72,14 +72,14 @@ describe('assertSharedBindingIds', () => {
 	const apps = [
 		{
 			appLabel: 'api',
-			d1: { PLATFORM_DB: 'uidini-platform' },
-			r2: { MEDIA: 'uidini-media' },
+			d1: { PLATFORM_DB: 'acme-platform' },
+			r2: { MEDIA: 'acme-media' },
 			kv: {}
 		},
 		{
 			appLabel: 'web',
-			d1: { PLATFORM_DB: 'uidini-platform' },
-			r2: { MEDIA: 'uidini-media' },
+			d1: { PLATFORM_DB: 'acme-platform' },
+			r2: { MEDIA: 'acme-media' },
 			kv: {}
 		}
 	]
@@ -90,7 +90,7 @@ describe('assertSharedBindingIds', () => {
 
 	test('throws when a shared binding resolves to different ids', () => {
 		const mismatched = [
-			{ appLabel: 'api', d1: { PLATFORM_DB: 'uidini-platform' }, r2: {}, kv: {} },
+			{ appLabel: 'api', d1: { PLATFORM_DB: 'acme-platform' }, r2: {}, kv: {} },
 			{ appLabel: 'web', d1: { PLATFORM_DB: 'other-db' }, r2: {}, kv: {} }
 		]
 		expect(() => assertSharedBindingIds({ d1: ['PLATFORM_DB'] }, mismatched)).toThrow(

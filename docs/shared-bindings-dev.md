@@ -28,8 +28,8 @@ devflare's generated `wrangler.jsonc`:
 
 | Binding | Name | Local identifier | api | web |
 | --- | --- | --- | --- | --- |
-| D1 | `PLATFORM_DB` | `uidini-platform` (database_name; no id) | ✅ | ✅ |
-| R2 | `MEDIA` | `uidini-media` (bucket_name) | ✅ | ✅ |
+| D1 | `PLATFORM_DB` | `acme-platform` (database_name; no id) | ✅ | ✅ |
+| R2 | `MEDIA` | `acme-media` (bucket_name) | ✅ | ✅ |
 | DO | `DOC_ROOM` → `DocRoom` | — | ✅ | ✗ (moved to api in F-360) |
 
 In **production** both workers bind one managed Cloudflare D1/R2, so a write by
@@ -40,8 +40,7 @@ invisible to the other.
 
 ### What was already tried (and why it failed)
 
-Two approaches were attempted before this design (see
-`ui-dreamer/specs/F-367-cross-origin-session-api/STATUS.md`):
+Two approaches were attempted before this design:
 
 1. **Shared persist dir / shared SQLite file** (`--persist` + a filesystem
    junction; and later the `DEVFLARE_PERSIST_DIR` override shipped in
@@ -111,7 +110,7 @@ The service **name is derived from the binding identifier**, not the worker:
 ```js
 // index.js 58578
 function getUserBindingServiceName(scope, identifier /*, remote */) {
-    return `${scope}:${identifier}`   // e.g. d1:db:uidini-platform
+    return `${scope}:${identifier}`   // e.g. d1:db:acme-platform
 }
 ```
 
@@ -132,8 +131,8 @@ All of this happens in **one** `#assembleConfig` → **one** `workerd` process
 (`index.js` 87488). So: **workers sharing a binding id, in one Miniflare instance,
 share live storage.**
 
-For ui-dreamer this is already satisfied at the *identifier* level — both apps
-resolve D1 → `d1:db:uidini-platform` and R2 → `r2:bucket:uidini-media`
+For the app this was designed for, this is already satisfied at the *identifier* level — both apps
+resolve D1 → `d1:db:acme-platform` and R2 → `r2:bucket:acme-media`
 (devflare's `getLocalD1DatabaseIdentifier` = `databaseId ?? name`,
 `packages/devflare/src/config/schema-normalization.ts:576-587`). They just aren't
 in the same instance.
@@ -282,7 +281,7 @@ change how dev is launched.
 apps' workers, each app on its own direct-socket port; Vite apps spawned as
 children pointed at the shared instance's bridge.**
 
-### 5.1 Topology (ui-dreamer)
+### 5.1 Topology (example app)
 
 ```
                        ┌───────────────────────────────────────────────┐
@@ -293,11 +292,11 @@ children pointed at the shared instance's bridge.**
                        │   │                                        ▼ │  │
                        │   │  gateway-web  ─┐                         │  │
   browser              │   │  gateway-api ──┼─ env: PLATFORM_DB ──────┤  │
-  api.ui.localhost ──direct socket :8789 ─▶ │  uidini-api worker (/api)│  │
+  api.ui.localhost ──direct socket :8789 ─▶ │  acme-api worker (/api)  │  │
                        │   │  do-doc_room ──┘   DocRoom DO             │  │
                        │   │                                          │  │
-                       │   │   D1 d1:db:uidini-platform   ◀── ONE ─────┘  │
-                       │   │   R2 r2:bucket:uidini-media   shared store   │
+                       │   │   D1 d1:db:acme-platform     ◀── ONE ─────┘  │
+                       │   │   R2 r2:bucket:acme-media     shared store   │
                        │   └──────────────────────────────────────────┘  │
                        └───────────────────────────────────────────────┘
               persist: ONE  .devflare/workspace-data   (no cross-process file contention)
@@ -306,11 +305,11 @@ children pointed at the shared instance's bridge.**
 - `gateway-web` holds the union of bindings and serves the **WS-RPC bridge +
   R2 presign** for the web on a direct socket (e.g. `:8788`). The web's Vite still
   runs on `:5173` (its own origin) and dials the bridge there.
-- `gateway-api` + `uidini-api` main worker + `do-doc_room` are exposed on the
+- `gateway-api` + `acme-api` main worker + `do-doc_room` are exposed on the
   api's direct socket (e.g. `:8789`) — `api.ui.localhost` browser traffic lands
   here.
-- Both gateways' `PLATFORM_DB`/`MEDIA` resolve to `d1:db:uidini-platform` /
-  `r2:bucket:uidini-media` in the **same** instance ⇒ live-shared. `portless`
+- Both gateways' `PLATFORM_DB`/`MEDIA` resolve to `d1:db:acme-platform` /
+  `r2:bucket:acme-media` in the **same** instance ⇒ live-shared. `portless`
   proxies `ui.localhost → 5173`, `api.ui.localhost → 8789` exactly as today, only
   now those ports are two direct sockets of one `workerd`.
 
@@ -322,7 +321,7 @@ Reuse the existing per-app assembly, then merge:
    DO bundling → `buildMiniflareDevConfig`) to get its
    `{ sharedOptions, workers[] }`.
 2. **Merge `workers[]`** into one array. **Namespace worker names** per app
-   (`web/gateway`, `api/gateway`, `api/uidini-api`, `api/do-doc_room`, …) so names
+   (`web/gateway`, `api/gateway`, `api/acme-api`, `api/do-doc_room`, …) so names
    are unique; rewrite intra-app `serviceBindings`/`durableObjects.scriptName`
    references to the namespaced names.
 3. **Drop `routes: ['*']`** from each co-hosted gateway (two `*` entries would
@@ -410,7 +409,7 @@ holds it for its whole life.
   (the holder note). The lock file stays after a release; the note goes.
   Because they are siblings, they are written into the persist dir's PARENT:
   with `persist: '.'` that is the directory above the project, and that parent
-  must be writable. uidini's store host derives the same path, so the placement
+  must be writable. An app's own store host derives the same path, so the placement
   is a contract, not a detail.
 - **Mechanism.** An EXCLUSIVE SQLite lock on the lock file: `busy_timeout=0`,
   `journal_mode=DELETE`, then `BEGIN EXCLUSIVE`, held open and never committed.

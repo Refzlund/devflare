@@ -62,7 +62,7 @@ export interface EmailRelayConfigInput {
 	 *
 	 * @example
 	 * ```ts
-	 * header: 'X-Uidini-Dev-Relay'
+	 * header: 'X-Acme-Dev-Relay'
 	 * ```
 	 */
 	header?: string

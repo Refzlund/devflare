@@ -58,7 +58,7 @@ describe('paths and the switch', () => {
 })
 
 describe('the holder note', () => {
-	test('serialises to exact bytes, in uidini store-lock field order, with a trailing newline', () => {
+	test('serialises to exact bytes, in the shared field order of the lock, with a trailing newline', () => {
 		expect(serializeCoordinatorLockNote(note())).toBe(
 			`{"pid":4242,"role":"coordinator","since":${SINCE},"store":"${STORE}"}\n`
 		)

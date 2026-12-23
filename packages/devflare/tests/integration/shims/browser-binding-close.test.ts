@@ -44,7 +44,7 @@ const HANG_MS = 3000
  */
 const PROMPT_MS = 1000
 
-/** uidini's compatibility date; the reason-length rule below needs a recent one. */
+/** A real app's compatibility date; the reason-length rule below needs a recent one. */
 const COMPATIBILITY_DATE = '2026-06-28'
 
 /**
@@ -61,7 +61,7 @@ type ChromeExit =
 	| 'no-status'
 	/** Reply, then drop TCP without a Close frame: workerd reports 1006. */
 	| 'reply-then-drop'
-	/** Drop TCP with the command unanswered — the hang uidini saw. */
+	/** Drop TCP with the command unanswered — the hang that was reported. */
 	| 'drop'
 	/** Never close; the client is the one that leaves. */
 	| 'stay-open'
@@ -254,7 +254,7 @@ describe('browser binding relay closing, in real workerd', () => {
 		return chromeSides.get(exit)
 	}
 
-	// The uidini hang, deterministically. Chrome exits mid-`Browser.close`
+	// The reported hang, deterministically. Chrome exits mid-`Browser.close`
 	// before its reply flushes; workerd reports 1006 for the dropped socket.
 	//
 	// → MUTANT: restore the pre-fix closeSocket() in binding-worker.ts — the

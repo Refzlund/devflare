@@ -124,11 +124,11 @@ describe('parseArgs', () => {
 			'D1_EDIT,',
 			'WORKERS_SCRIPTS_READ',
 			'--zones',
-			'uidini.com'
+			'example.com'
 		])
 		expect(result.args).toEqual([])
 		expect(result.options.flags).toBe('D1_READ, D1_EDIT, WORKERS_SCRIPTS_READ')
-		expect(result.options.zones).toBe('uidini.com')
+		expect(result.options.zones).toBe('example.com')
 	})
 
 	test('stops a comma list at the next option, and leaves a value without a trailing comma alone', () => {

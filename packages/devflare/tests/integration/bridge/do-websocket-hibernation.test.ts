@@ -3,7 +3,7 @@
 // =============================================================================
 // Exercises the REAL dev-server gateway (getGatewayScript) end-to-end against a
 // hibernation-API Durable Object (ctx.acceptWebSocket + runtime-dispatched
-// webSocketMessage/webSocketClose), exactly as ui-dreamer's DocRoom does.
+// webSocketMessage/webSocketClose), exactly as a real DocRoom does.
 //
 // Reproduces the reported bug: two tabs open the SAME document's /subscribe
 // WebSocket (both env.DOC_ROOM.getByName(id)), and a BINARY presence frame from

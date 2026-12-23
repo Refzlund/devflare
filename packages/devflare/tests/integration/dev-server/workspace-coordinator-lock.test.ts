@@ -54,7 +54,7 @@ afterAll(async () => {
 }, HOOK_TIMEOUT_MS)
 
 /**
- * Hold a persist dir's coordinator lock from another process, as uidini's store
+ * Hold a persist dir's coordinator lock from another process, as an app's own store
  * host does: raw SQLite, then the note through a rename.
  *
  * @param persistDir - The persist dir whose lock to hold.

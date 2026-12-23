@@ -22,7 +22,7 @@ import { toMiniflareOptions } from '../../../src/utils/miniflare-options'
 
 const PORT = 9798
 
-// A Durable Object that mirrors the reported ui-dreamer DocRoom: RPC methods
+// A Durable Object that mirrors a reported DocRoom: RPC methods
 // push()/pull() returning structured values, AND a fetch() that ONLY accepts a
 // websocket upgrade (426 for everything else). The RPC methods must be reachable
 // without ever touching fetch().

@@ -7,7 +7,7 @@
 //
 // Before the fix this gateway had NO DO WebSocket handler at all, so
 // stub.connect() sent a ws.open frame the gateway ignored and the call HUNG
-// forever (the exact symptom the ui-dreamer probe hit). It now serves the same
+// forever (the exact symptom a probe of a real app hit). It now serves the same
 // /_devflare/do-ws pass-through as the dev gateway, so the hibernation broadcast
 // works identically.
 // =============================================================================

@@ -1,7 +1,7 @@
 // =============================================================================
 // DO WebSocket via an App-Worker Route (the consumer's real path)
 // =============================================================================
-// Reproduces ui-dreamer's ACTUAL path (distinct from the programmatic connect()
+// Reproduces a real app's ACTUAL path (distinct from the programmatic connect()
 // path). In worker mode `devflare dev` runs the gateway as the entry worker
 // (routes: ['*']) with the app (SvelteKit) worker as a service binding. A browser
 // opens `new WebSocket('/api/doc/:id/subscribe')`; the app route handler does
@@ -34,7 +34,7 @@ import { toMiniflareOptions } from '../../../src/utils/miniflare-options'
 const PORT = 9805
 const APP_SERVICE_BINDING = '__DEVFLARE_APP'
 
-// Hibernation DO (ui-dreamer's DocRoom shape): a plain fetch to `/count` reports
+// Hibernation DO (a real DocRoom's shape): a plain fetch to `/count` reports
 // how many sockets this instance owns (the "same instance" probe); every socket
 // is tagged so webSocketClose can announce which one left.
 const docRoomSource = `

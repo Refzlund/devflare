@@ -1,7 +1,7 @@
 /*
 	The coordinator lock against holders in OTHER processes — the only
 	arrangement it exists for. Each holder is `coordinator-lock.fixture.ts`,
-	holding the lock either as uidini's store host does (raw SQLite plus a JSON
+	holding the lock either as an app's own store host does (raw SQLite plus a JSON
 	note written through a rename) or through devflare's own module.
 
 	→ NOTE: serial lane (`test:integration:dev-server`): these spawn processes and
@@ -99,7 +99,7 @@ async function runFixture(
 
 const BUN = [process.execPath]
 
-/** Hold the lock as uidini's store host does: raw SQLite, then the note through a rename. */
+/** Hold the lock as an app's own store host does: raw SQLite, then the note through a rename. */
 function holdRaw(
 	persistDir: string,
 	note: Record<string, unknown> | null,
@@ -126,7 +126,7 @@ function exited(child: ChildProcess): Promise<void> {
 }
 
 describe('a holder in another process', () => {
-	test('a live coordinator (uidini-style raw lock + note) is refused at once, named', async () => {
+	test('a live coordinator (a raw lock + note of another program) is refused at once, named', async () => {
 		const persistDir = freshPersistDir()
 		const { line } = await holdRaw(persistDir, { role: 'coordinator', since: Date.now() })
 

@@ -19,7 +19,7 @@ import { toMiniflareOptions } from '../../../src/utils/miniflare-options'
 export const DOC_ROOM_IMPORT = `import { DurableObject } from 'cloudflare:workers'`
 
 /**
- * A hibernation-API Durable Object mirroring ui-dreamer's DocRoom: it accepts
+ * A hibernation-API Durable Object mirroring a real app's DocRoom: it accepts
  * the SERVER socket via ctx.acceptWebSocket (so the runtime dispatches
  * webSocketMessage/webSocketClose by name), tags each socket with a stable key
  * via serializeAttachment (so webSocketClose can announce which one left), fans

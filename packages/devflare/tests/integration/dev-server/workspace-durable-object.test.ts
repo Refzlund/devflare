@@ -6,7 +6,7 @@
 // separator was originally `/`, which workerd TOLERATES for plain service
 // names but ABORTS on for a Durable Object's host-worker (script) name —
 // `*** std::terminate() called with no exception`, an uncatchable native crash
-// at `miniflare.ready`. So ANY app with a DO (e.g. ui-dreamer's `apps/api`
+// at `miniflare.ready`. So ANY app with a DO (e.g. a real app's `apps/api`
 // DocRoom) failed to boot in a workspace. This test co-hosts a DO app and
 // proves it boots and the DO answers through the app's direct socket.
 // =============================================================================

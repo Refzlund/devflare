@@ -96,7 +96,7 @@ describe('relay resolution', () => {
 				DEVFLARE_EMAIL_RELAY_URL: 'smtps://env:465',
 				DEVFLARE_EMAIL_RELAY_TO: 'env@example.com',
 				DEVFLARE_EMAIL_RELAY_FROM: 'sender@example.com',
-				DEVFLARE_EMAIL_RELAY_HEADER: 'X-Uidini-Dev-Relay',
+				DEVFLARE_EMAIL_RELAY_HEADER: 'X-Acme-Dev-Relay',
 				DEVFLARE_EMAIL_RELAY_REJECT_UNAUTHORIZED: 'false'
 			}
 		)
@@ -105,7 +105,7 @@ describe('relay resolution', () => {
 			url: 'smtps://env:465',
 			to: 'env@example.com',
 			from: 'sender@example.com',
-			header: 'X-Uidini-Dev-Relay',
+			header: 'X-Acme-Dev-Relay',
 			rejectUnauthorized: false
 		})
 	})
@@ -143,14 +143,14 @@ describe('inbound resolution', () => {
 				relay: {
 					url: 'smtps://h:465',
 					to: 'dev@example.com',
-					header: 'X-Uidini-Dev-Relay'
+					header: 'X-Acme-Dev-Relay'
 				},
 				inbound: { enabled: true, url: 'imaps://user:pass@imap.example.com:993' }
 			},
 			{}
 		)
 
-		expect(runtime.inbound?.skipHeaders).toEqual(['X-Uidini-Dev-Relay', DEFAULT_RELAY_HEADER])
+		expect(runtime.inbound?.skipHeaders).toEqual(['X-Acme-Dev-Relay', DEFAULT_RELAY_HEADER])
 	})
 
 	test('enabling without an endpoint refuses to start', () => {

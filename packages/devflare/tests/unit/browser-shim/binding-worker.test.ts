@@ -488,7 +488,7 @@ describe('browser binding worker closing the other end', () => {
 		}
 	)
 
-	// The uidini hang: Chrome exits mid-`Browser.close` and its socket drops.
+	// The reported hang: Chrome exits mid-`Browser.close` and its socket drops.
 	test('a Chrome gone without a Close frame closes the client with 1011, naming why', async () => {
 		const { chrome, client } = await upgrade(`/v1/devtools/browser/${SESSION_ID}`)
 

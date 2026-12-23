@@ -48,7 +48,7 @@ describe('email config', () => {
 					url: 'smtps://user:pass@smtp.example.com:465',
 					to: 'dev-inbox@example.com',
 					from: 'relay@example.com',
-					header: 'X-Uidini-Dev-Relay',
+					header: 'X-Acme-Dev-Relay',
 					rejectUnauthorized: false
 				},
 				inbound: {

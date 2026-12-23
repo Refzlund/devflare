@@ -186,7 +186,7 @@ describe('buildScopedTokenPolicies', () => {
 			'WORKERS_ROUTES_WRITE'
 		])
 		const { policies } = buildScopedTokenPolicies(ACCOUNT_ID, resolved, {
-			zones: { kind: 'ids', ids: ['zone-uidini-com', 'zone-uidini-app'] }
+			zones: { kind: 'ids', ids: ['zone-example-com', 'zone-example-app'] }
 		})
 
 		expect(policies).toEqual([
@@ -204,8 +204,8 @@ describe('buildScopedTokenPolicies', () => {
 			{
 				effect: 'allow',
 				resources: {
-					[`${ZONE}.zone-uidini-com`]: '*',
-					[`${ZONE}.zone-uidini-app`]: '*'
+					[`${ZONE}.zone-example-com`]: '*',
+					[`${ZONE}.zone-example-app`]: '*'
 				},
 				permission_groups: [{ id: 'g-routes-write' }]
 			}
@@ -338,8 +338,8 @@ describe('client-IP filter', () => {
 	})
 
 	test('refuses what is not an address, and a prefix too long for its family', () => {
-		expect(() => normalizeIpRange('uidini.com')).toThrow(
-			'"uidini.com" is not an IP address or CIDR range'
+		expect(() => normalizeIpRange('example.com')).toThrow(
+			'"example.com" is not an IP address or CIDR range'
 		)
 		expect(() => normalizeIpRange('203.0.113.0/33')).toThrow('prefix length outside 0–32')
 		expect(() => normalizeIpRange('203.0.113.0/24/1')).toThrow('is not an IP address')
@@ -369,7 +369,7 @@ describe('looksLikeSecret and quoteForMessage', () => {
 		for (const value of [
 			'WORKERS_R2_STORAGE_BUCKET_ITEM_READ',
 			'workers_r2_storage_bucket_item_read',
-			'uidini.com',
+			'example.com',
 			'2001:db8::1',
 			'preview'
 		]) {

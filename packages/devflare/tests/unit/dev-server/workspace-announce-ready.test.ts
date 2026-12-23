@@ -64,7 +64,7 @@ describe('announceWorkspaceReady', () => {
 
 		await announceWorkspaceReady({
 			appCount: 3,
-			viteApps: [readyApp('uidini-web')],
+			viteApps: [readyApp('acme-web')],
 			logger,
 			isStopping: () => false
 		})
@@ -75,7 +75,7 @@ describe('announceWorkspaceReady', () => {
 	// Kills: today's unconditional "Workspace ready" at the end of start().
 	test('a Vite app still starting: "started, waiting for", then ready once it serves', async () => {
 		const { logger, lines } = recordingLogger()
-		const web = controllableApp('uidini-web')
+		const web = controllableApp('acme-web')
 
 		const announced = announceWorkspaceReady({
 			appCount: 3,
@@ -86,7 +86,7 @@ describe('announceWorkspaceReady', () => {
 		await Bun.sleep(0)
 
 		expect(lines).toEqual([
-			'info: Workspace started — 3 app(s) sharing one instance; waiting for Vite: "uidini-web"'
+			'info: Workspace started — 3 app(s) sharing one instance; waiting for Vite: "acme-web"'
 		])
 
 		web.decide({ status: 'ready', url: 'http://127.0.0.1:5173/' })
@@ -98,7 +98,7 @@ describe('announceWorkspaceReady', () => {
 	// Kills: announcing ready once the pending apps SETTLE, whatever they settled as.
 	test('a Vite app that exits before serving: a warning naming it, never "ready"', async () => {
 		const { logger, lines } = recordingLogger()
-		const web = controllableApp('uidini-web')
+		const web = controllableApp('acme-web')
 
 		const announced = announceWorkspaceReady({
 			appCount: 2,
@@ -111,14 +111,14 @@ describe('announceWorkspaceReady', () => {
 
 		expect(lines).toHaveLength(2)
 		expect(lines[1]).toBe(
-			'warn: Workspace running — 2 app(s) sharing one instance, but Vite for "uidini-web" exited ' +
+			'warn: Workspace running — 2 app(s) sharing one instance, but Vite for "acme-web" exited ' +
 				'before it became ready; those apps are not being served'
 		)
 	})
 
 	test('nothing more is announced once the workspace is stopping', async () => {
 		const { logger, lines } = recordingLogger()
-		const web = controllableApp('uidini-web')
+		const web = controllableApp('acme-web')
 		let stopping = false
 
 		const announced = announceWorkspaceReady({

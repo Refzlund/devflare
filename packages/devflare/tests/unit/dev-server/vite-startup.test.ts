@@ -94,7 +94,7 @@ describe('watchViteStartup', () => {
 		const { logger, lines } = recordingLogger()
 
 		const handle = await watchViteStartup(asChild(child), {
-			appName: 'uidini-web',
+			appName: 'acme-web',
 			logger,
 			startupWaitMs: 10,
 			stallWarningMs: 5000,
@@ -104,7 +104,7 @@ describe('watchViteStartup', () => {
 		expect(handle.outcome).toBeNull()
 		expect(lines).toHaveLength(1)
 		expect(lines[0]?.level).toBe('info')
-		expect(lines[0]?.message).toContain('Vite for app "uidini-web" is still starting after')
+		expect(lines[0]?.message).toContain('Vite for app "acme-web" is still starting after')
 
 		child.banner()
 
@@ -113,7 +113,7 @@ describe('watchViteStartup', () => {
 		expect(lines).toHaveLength(2)
 		expect(lines[1]?.level).toBe('success')
 		expect(lines[1]?.message).toMatch(
-			/^Vite for app "uidini-web" started on http:\/\/127\.0\.0\.1:5173\/ \(after \d+\.\ds\)$/
+			/^Vite for app "acme-web" started on http:\/\/127\.0\.0\.1:5173\/ \(after \d+\.\ds\)$/
 		)
 		expect(lines.some((line) => line.level === 'warn' || line.level === 'error')).toBe(false)
 	})

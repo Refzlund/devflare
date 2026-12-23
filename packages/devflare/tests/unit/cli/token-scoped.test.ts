@@ -96,7 +96,7 @@ function installFakeCloudflare(options: FakeCloudflareOptions = {}): RecordedReq
 		}
 		if (method === 'GET' && path === '/zones') {
 			const name = url.searchParams.get('name')
-			return jsonResponse(name === 'uidini.com' ? [{ id: ZONE_ID, name: 'uidini.com' }] : [])
+			return jsonResponse(name === 'example.com' ? [{ id: ZONE_ID, name: 'example.com' }] : [])
 		}
 		if (method === 'GET' && path === `/accounts/${ACCOUNT_ID}/workers/scripts`) {
 			return jsonResponse([{ id: 'cloudenv-spike-a', tag: WORKER_TAG }])
@@ -215,7 +215,7 @@ describe('devflare tokens --new --flags', () => {
 			tokensCommand({
 				new: 'routes',
 				flags: 'D1_READ, workers routes write',
-				zones: 'uidini.com',
+				zones: 'example.com',
 				expires: '30d',
 				'allow-ip': '203.0.113.7, 2001:db8::/48',
 				'deny-ip': '203.0.113.9'
@@ -254,7 +254,7 @@ describe('devflare tokens --new --flags', () => {
 		expect(requests.every((r) => r.authorization === `Bearer ${FAKE_BOOTSTRAP}`)).toBe(true)
 
 		const output = rendered(logger)
-		expect(output).toContain(`zone uidini.com (${ZONE_ID})`)
+		expect(output).toContain(`zone example.com (${ZONE_ID})`)
 		expect(output).toContain('Read back from Cloudflare: it stored exactly what was asked for.')
 		expect(output).toContain('The bootstrap token was passed as an argument')
 	})
@@ -465,7 +465,7 @@ describe('devflare tokens --new --flags', () => {
 		installFakeCloudflare()
 		const logger = createLogger()
 		const result = await runTokenCommand(
-			tokensCommand({ new: 'routes', flags: 'WORKERS_ROUTES_WRITE', zones: 'uidini.app' }),
+			tokensCommand({ new: 'routes', flags: 'WORKERS_ROUTES_WRITE', zones: 'example.app' }),
 			logger as never,
 			{},
 			quietIO().io
@@ -473,7 +473,7 @@ describe('devflare tokens --new --flags', () => {
 
 		expect(result).toEqual({ exitCode: 1 })
 		expect(rendered(logger)).toContain(
-			'No zone named "uidini.app" is visible to the bootstrap token'
+			'No zone named "example.app" is visible to the bootstrap token'
 		)
 	})
 
@@ -527,14 +527,14 @@ describe('devflare tokens --new --flags', () => {
 		const requests = installFakeCloudflare()
 		const logger = createLogger()
 		const result = await runTokenCommand(
-			tokensCommand({ new: 'routes', flags: 'WORKERS_ROUTES_WRITE', zones: 'api.uidini.com' }),
+			tokensCommand({ new: 'routes', flags: 'WORKERS_ROUTES_WRITE', zones: 'api.example.com' }),
 			logger as never,
 			{},
 			quietIO().io
 		)
 
 		expect(result).toEqual({ exitCode: 1 })
-		expect(rendered(logger)).toContain('No zone named "api.uidini.com" is visible')
+		expect(rendered(logger)).toContain('No zone named "api.example.com" is visible')
 		expect(requests.some((r) => r.method === 'POST')).toBe(false)
 	})
 
@@ -578,7 +578,7 @@ describe('devflare tokens: refusals before the bootstrap token is read', () => {
 		],
 		[
 			'--zones without --flags',
-			{ new: 'x', zones: 'uidini.com' },
+			{ new: 'x', zones: 'example.com' },
 			'--zones and --workers place the permissions named with --flags'
 		],
 		[

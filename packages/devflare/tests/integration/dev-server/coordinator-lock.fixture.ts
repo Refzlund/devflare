@@ -9,7 +9,7 @@
 	modes) stays alive until killed or until `exitAfterMs`.
 
 	- `raw`    — hold the lock with raw SQLite and write the note through a temp
-	             file and a rename, exactly as uidini's `scripts/lib/store-lock.ts`
+	             file and a rename, exactly as another holder's own script
 	             does; `note: null` writes none.
 	- `module` — hold it through devflare's own `acquireCoordinatorLock`, loaded
 	             from `modulePath` (the source under Bun, a bundle under Node).

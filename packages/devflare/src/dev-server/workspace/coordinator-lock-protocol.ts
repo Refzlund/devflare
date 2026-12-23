@@ -5,7 +5,7 @@
 	The pure half of the coordinator lock (`coordinator-lock.ts` is the half that
 	takes, holds and releases it): where the lock and its note live, the note's
 	exact bytes, what an SQLite error means, how long to wait for a holder, and
-	what a refusal says. Another program sharing the lock (uidini's store host)
+	what a refusal says. Another program sharing the lock (a store host of the app's own)
 	must match the paths and the note. Nothing here touches the file system.
 */
 

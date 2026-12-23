@@ -63,10 +63,10 @@ describe('recipient pin', () => {
 	test('a custom marker name is honoured', () => {
 		const pinned = applyRecipientPin(delivery(), {
 			...relay,
-			header: 'X-Uidini-Dev-Relay'
+			header: 'X-Acme-Dev-Relay'
 		})
 
-		expect(readHeader(pinned.raw, 'X-Uidini-Dev-Relay')).toBe('1')
+		expect(readHeader(pinned.raw, 'X-Acme-Dev-Relay')).toBe('1')
 	})
 
 	test('the intended recipients are preserved for the developer reading the pinned inbox', () => {
