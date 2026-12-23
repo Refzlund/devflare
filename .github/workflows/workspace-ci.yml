@@ -1,0 +1,154 @@
+name: Workspace CI
+
+on:
+  pull_request:
+    paths:
+      - "apps/documentation/**"
+      - "cases/**"
+      - "packages/**"
+      - "package.json"
+      - "bun.lock"
+      - "turbo.json"
+      - "biome.json"
+      - "tsconfig.json"
+      - ".github/workflows/workspace-ci.yml"
+  push:
+    branches:
+      - main
+      - next
+    paths:
+      - "apps/documentation/**"
+      - "cases/**"
+      - "packages/**"
+      - "package.json"
+      - "bun.lock"
+      - "turbo.json"
+      - "biome.json"
+      - "tsconfig.json"
+      - ".github/workflows/workspace-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      # Vite and Miniflare run under Node in this lane; Miniflare 5 and Vite 8 need
+      # Node >= 22.12, which the runner image's default Node is not guaranteed to be.
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-1.4.2-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-1.4.2-
+
+      - name: Restore Turborepo cache
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-turbo-${{ hashFiles('bun.lock', 'package.json', 'turbo.json', 'biome.json', 'tsconfig.json', 'cases/tsconfig.base.json', 'apps/*/package.json', 'apps/testing/workers/*/package.json', 'packages/*/package.json', 'cases/**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: bun install --frozen-lockfile
+
+      - name: Run cached devflare validation lane
+        shell: bash
+        run: bun run devflare:ci
+
+  # Starts a real durable_object scheduling-policy container through
+  # createTestContext() and devflare dev: devflare builds the image, workerd drives it through
+  # ctx.container, and the test checks enableInternet: false and the outbound
+  # intercepts. The runner's Docker engine is what the validate lane lacks a
+  # flag for, so it runs here alone, and a skip fails the job.
+  durable-object-containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEVFLARE_CONTAINER_TESTS: "1"
+      DEVFLARE_CONTAINER_TESTS_REQUIRED: "1"
+      DEVFLARE_CONTAINER_ENGINE: docker
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-1.4.2-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-1.4.2-
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: bun install --frozen-lockfile
+
+      - name: Docker engine
+        shell: bash
+        run: docker info --format '{{.ServerVersion}} {{.OperatingSystem}}'
+
+      - name: Run the durable_object container test through createTestContext
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/durable-object-container.test.ts --max-concurrency=1
+
+      # devflare dev hosts the object in a worker of its own, so it is graded separately.
+      - name: Run the durable_object container test through devflare dev
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/dev-server/durable-object-container-dev.test.ts --max-concurrency=1
+
+      # A worker the test only references runs its containers too: through a service
+      # binding, through a cross-worker Durable Object binding, and under devflare dev.
+      # One process each, since a test context is process-wide.
+      - name: Run the referenced worker's container through a service binding
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/referenced-durable-object-container.test.ts --max-concurrency=1
+
+      - name: Run the referenced worker's container through a cross-worker Durable Object
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/test-context/referenced-durable-object-container-do-ref.test.ts --max-concurrency=1
+
+      - name: Run the referenced worker's container through devflare dev
+        shell: bash
+        working-directory: packages/devflare
+        run: bun test tests/integration/dev-server/referenced-durable-object-container-dev.test.ts --max-concurrency=1
