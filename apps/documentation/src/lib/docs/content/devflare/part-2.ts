@@ -238,6 +238,7 @@ bunx --bun devflare productions rollback --help`
 				},
 				bullets: [
 					'`--env` is meaningful only on commands that actually resolve config environments.',
+					'An option the command does not know is refused before anything runs, with the closest one it does know. A value follows its option after a space: `--env production`, not `--env=production`.',
 					'`--help` is not a fallback after confusion; it is the intended first stop for a new command family.',
 					'When in doubt about which config file is being resolved, make `--config` explicit instead of trusting directory luck.'
 				]

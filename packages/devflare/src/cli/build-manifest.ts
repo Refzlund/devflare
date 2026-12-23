@@ -181,6 +181,22 @@ function targetsEqual(
 	)
 }
 
+/**
+ * Whether the targets differ in nothing but the name: `devflare build` leaves the environment out,
+ * and `devflare deploy --prod` calls the same target `production`. An `env.production` in the config
+ * that makes a difference shows in the config's hash.
+ */
+function onlyNamesProduction(
+	built: BuildManifest['intendedTarget'],
+	deployed: BuildManifest['intendedTarget']
+): boolean {
+	return (
+		built.environment === undefined &&
+		deployed.environment === 'production' &&
+		targetsEqual({ ...built, environment: 'production' }, deployed)
+	)
+}
+
 export function compareManifests(
 	previous: BuildManifest,
 	current: BuildManifest
@@ -193,11 +209,14 @@ export function compareManifests(
 	)
 	const bindingsAdded = [...currBindings].filter((b) => !prevBindings.has(b))
 	const bindingsRemoved = [...prevBindings].filter((b) => !currBindings.has(b))
+	const sameConfig = previous.sourceConfigHash === current.sourceConfigHash
 
 	return {
-		configChanged: previous.sourceConfigHash !== current.sourceConfigHash,
+		configChanged: !sameConfig,
 		versionChanged: previous.devflareVersion !== current.devflareVersion,
-		targetChanged: !targetsEqual(previous.intendedTarget, current.intendedTarget),
+		targetChanged:
+			!targetsEqual(previous.intendedTarget, current.intendedTarget) &&
+			!(sameConfig && onlyNamesProduction(previous.intendedTarget, current.intendedTarget)),
 		previousVersion: previous.devflareVersion,
 		currentVersion: current.devflareVersion,
 		previousTarget: previous.intendedTarget,
@@ -233,7 +252,7 @@ export function formatDriftWarning(drift: ManifestDriftReport): string | null {
 	return [
 		'Build artefact drift detected:',
 		...lines.map((line) => `  - ${line}`),
-		'Re-run `devflare build` to refresh the artefact, or pass --force to deploy anyway.'
+		'The deploy goes on with this artefact. Re-run `devflare build` to refresh it.'
 	].join('\n')
 }
 

@@ -157,6 +157,22 @@ export function readWranglerUploadReport(
 	}
 }
 
+/**
+ * Whether Wrangler ended badly although it had done what it was asked to.
+ *
+ * It writes the upload's entry when the command is through, and a `command-failed` entry when it isn't.
+ * → GOTCHA: on Windows, Node 25 aborts when a program calls `process.exit()` within about 100 ms after a
+ *   request (code 3221226505, 127 in a shell). Believing the code alone called a live deploy failed.
+ *
+ * @param exitCode - what Wrangler ended with
+ * @param report - what it wrote down before that
+ */
+export function endedAfterUpload(exitCode: number, report: WranglerUploadReport): boolean {
+	return (
+		exitCode !== 0 && report.uploadedVersionId !== undefined && report.commandFailure === undefined
+	)
+}
+
 /** The command Wrangler was asked to run, for a message the reader can act on. */
 function describeCommand(kind: WranglerUploadKind): string {
 	return kind === 'deploy' ? '`wrangler deploy`' : '`wrangler versions upload`'

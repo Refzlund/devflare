@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
 	describeMissingUploadEvidence,
+	endedAfterUpload,
 	readWranglerUploadReport
 } from '../../../src/cli/commands/deploy/upload-evidence'
 
@@ -32,6 +33,21 @@ function versionUploadEntry(versionId: string | null): string {
 		version_id: versionId
 	})
 }
+
+describe('endedAfterUpload', () => {
+	const read = (...entries: string[]) => readWranglerUploadReport(entries.join('\n'), 'deploy')
+
+	test('a bad end counts as done only with a recorded upload and no recorded failure', () => {
+		const failed = JSON.stringify({ type: 'command-failed', version: 1, message: 'triggers' })
+		expect(endedAfterUpload(127, read(SESSION_ENTRY, deployEntry('version-abc')))).toBe(true)
+		expect(endedAfterUpload(127, read(SESSION_ENTRY, deployEntry('version-abc'), failed))).toBe(
+			false
+		)
+		expect(endedAfterUpload(127, read(SESSION_ENTRY, deployEntry(null)))).toBe(false)
+		expect(endedAfterUpload(127, read(SESSION_ENTRY))).toBe(false)
+		expect(endedAfterUpload(0, read(SESSION_ENTRY, deployEntry('version-abc')))).toBe(false)
+	})
+})
 
 describe('readWranglerUploadReport', () => {
 	test('a deploy entry carrying a version id is proof of an upload', () => {

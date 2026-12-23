@@ -6,7 +6,10 @@ import { type ConsolaInstance, createConsola } from 'consola'
 import { COMMANDS, type Command, renderHelp } from './help'
 import { getPackageVersion } from './package-metadata'
 import { createCliTheme, cyanBold, dim, logLine } from './ui'
+import { describeUnknownOptions } from './unknown-options'
 import { getLocalWorkspaceBuildGuardMessage } from './workspace-build-guard'
+
+export { endProcess } from './end-process'
 
 // =============================================================================
 // Types
@@ -164,6 +167,16 @@ export async function runCli(argv: string[], options: CliOptions = {}): Promise<
 
 		logLine(logger, renderedHelp.styled)
 		return { exitCode: 0, output: renderedHelp.plain }
+	}
+
+	const unknownOptions = describeUnknownOptions(parsed.command, parsed.options)
+	if (unknownOptions.length > 0) {
+		for (const problem of unknownOptions) logger.error(problem)
+		logLine(
+			logger,
+			dim(`Nothing was done. Run \`devflare ${parsed.command} --help\` for its options.`, theme)
+		)
+		return { exitCode: 1 }
 	}
 
 	const workspaceBuildGuardMessage = await getLocalWorkspaceBuildGuardMessage(parsed.command)

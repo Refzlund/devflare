@@ -1333,6 +1333,7 @@ If you already know what `--config`, `--env`, `--debug`, and `--help` mean, the 
 ##### Key points
 
 - `--env` is meaningful only on commands that actually resolve config environments.
+- An option the command does not know is refused before anything runs, with the closest one it does know. A value follows its option after a space: `--env production`, not `--env=production`.
 - `--help` is not a fallback after confusion; it is the intended first stop for a new command family.
 - When in doubt about which config file is being resolved, make `--config` explicit instead of trusting directory luck.
 
@@ -3562,7 +3563,7 @@ export default defineConfig({
 	name: 'docs-site',
 	bindings: {
 		// The subscription's destination. Declared here so the same deploy
-		// creates it first \u2014 a subscription cannot create its own queue.
+		// creates it first — a subscription cannot create its own queue.
 		queues: { EMAIL_EVENTS: { consumer: 'email-events' } }
 	},
 	eventSubscriptions: [

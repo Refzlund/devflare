@@ -3,15 +3,15 @@
 // devflare CLI Binary Entry Point
 // =============================================================================
 
-import { runCli } from './index'
+import { endProcess, runCli } from './index'
 
 const args = process.argv.slice(2)
 
 runCli(args)
 	.then((result) => {
-		process.exit(result.exitCode)
+		endProcess(result.exitCode)
 	})
 	.catch((error) => {
 		console.error('Fatal error:', error)
-		process.exit(1)
+		endProcess(1)
 	})

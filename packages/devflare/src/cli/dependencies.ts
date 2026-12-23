@@ -83,9 +83,13 @@ export async function createRealDependencies(): Promise<CliDependencies> {
 			exec: async (command, args = [], options = {}) => {
 				const result = await execa(command, args, options)
 				return {
-					exitCode: result.exitCode ?? 0,
+					// Without a code it was killed or never started, which is no success.
+					exitCode: result.exitCode ?? (result.failed ? 1 : 0),
 					stdout: String(result.stdout ?? ''),
-					stderr: String(result.stderr ?? ''),
+					// Nothing was printed by a program that never started, so this says why.
+					stderr: String(
+						result.stderr ?? (result.exitCode === undefined ? (result.shortMessage ?? '') : '')
+					),
 					failed: result.failed,
 					killed: false,
 					signal: result.signal as string | undefined

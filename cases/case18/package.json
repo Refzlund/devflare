@@ -5,7 +5,6 @@
 	"type": "module",
 	"scripts": {
 		"dev": "devflare dev",
-		"dev:full": "devflare dev --full",
 		"build": "vite build",
 		"preview": "vite preview",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"

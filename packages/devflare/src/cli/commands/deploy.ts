@@ -44,6 +44,7 @@ import { resolveLocalWranglerExecutable } from './deploy/runtime'
 import { describeUploadedSecrets, resolveSecretsFile } from './deploy/secrets-file'
 import {
 	describeMissingUploadEvidence,
+	endedAfterUpload,
 	readWranglerUploadReport,
 	type WranglerUploadKind
 } from './deploy/upload-evidence'
@@ -368,6 +369,8 @@ export async function runDeployCommand(
 			const deployProc = await deps.exec.exec(wranglerCommand, wranglerArgs, {
 				cwd,
 				stdio: 'inherit',
+				// Judged below, together with what Wrangler wrote down.
+				reject: false,
 				env: {
 					...process.env,
 					WRANGLER_OUTPUT_FILE_PATH: wranglerOutputFilePath,
@@ -488,14 +491,21 @@ export async function runDeployCommand(
 				return undefined
 			}
 
-			if (deployProc.exitCode !== 0) {
+			if (endedAfterUpload(deployProc.exitCode, uploadReport)) {
+				logger.warn(
+					`Wrangler recorded version ${uploadReport.uploadedVersionId} as uploaded and then ended with code ${deployProc.exitCode}. The record counts: on Windows, Node can abort while a program that is done is closing.`
+				)
+			} else if (deployProc.exitCode !== 0) {
 				const notSet = routesNotSet('the upload failed')
+				const reason =
+					uploadReport.commandFailure ??
+					(deployProc.stderr.trim() || `Wrangler ended with code ${deployProc.exitCode}`)
 				await persistDeployMetadata({
 					status: 'failure',
 					exitCode: 1,
-					error: `${deployProc.stderr || deployProc.stdout || 'Wrangler deploy failed'}${notSet}`
+					error: `${deployProc.stderr || deployProc.stdout || reason}${notSet}`
 				})
-				logger.error(`Deployment failed${notSet ? `.${notSet}` : ''}`)
+				logger.error(`Deployment failed: ${reason}${notSet ? `.${notSet}` : ''}`)
 				return { exitCode: 1, output: structuredOutput }
 			}
 

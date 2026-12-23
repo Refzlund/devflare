@@ -16,15 +16,15 @@ const runningBun = Boolean(process.versions.bun)
 const cliEntryPath =
 	runningBun && existsSync(sourceCliEntryPath) ? sourceCliEntryPath : distCliEntryPath
 
-const { runCli } = await import(pathToFileURL(cliEntryPath).href)
+const { endProcess, runCli } = await import(pathToFileURL(cliEntryPath).href)
 
 const args = process.argv.slice(2)
 
 runCli(args)
 	.then((result) => {
-		process.exit(result.exitCode)
+		endProcess(result.exitCode)
 	})
 	.catch((error) => {
 		console.error('CLI error:', error)
-		process.exit(1)
+		endProcess(1)
 	})

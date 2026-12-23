@@ -123,6 +123,44 @@ describe('deploy upload evidence', () => {
 		expect(output).toContain(`Version ID: ${TEST_UPLOAD_VERSION_ID}`)
 	})
 
+	/** A deploy whose Wrangler writes a record and then ends with a code. */
+	async function deployEnding(exitCode: number, versionId: string | null | undefined) {
+		await writeAccountProjectFiles(projectDir, { accountId: TEST_ACCOUNT_ID })
+		process.env.CLOUDFLARE_API_TOKEN = 'test-token'
+		mockAbsentWorker()
+
+		const executions: unknown[] = []
+		const { logger } = createDeployHarness(async (command, args, executionOptions) => {
+			const uploadKind = classifyWranglerUploadExecution(command, args)
+			if (!uploadKind) return successResult()
+			executions.push(executionOptions)
+			if (versionId !== undefined) {
+				await recordWranglerUpload(executionOptions, { kind: uploadKind, versionId })
+			}
+			return { ...successResult(), exitCode, failed: exitCode !== 0 }
+		})
+		const result = await runWorkerOnlyDeploy(projectDir, logger)
+		return { ...result, output: renderedMessages(logger), executions }
+	}
+
+	test('a wrangler that aborts after its upload was recorded has deployed', async () => {
+		const { exitCode, output, executions } = await deployEnding(3221226505, TEST_UPLOAD_VERSION_ID)
+		expect(exitCode).toBe(0)
+		expect(output).toContain(`Version ID: ${TEST_UPLOAD_VERSION_ID}`)
+		expect(output).toContain('ended with code 3221226505')
+		// Otherwise the real runner throws at that code, and nobody reads the record.
+		expect(executions[0]).toMatchObject({ reject: false })
+	})
+
+	test('a wrangler that fails without a recorded upload has not', async () => {
+		for (const versionId of [undefined, null]) {
+			const { exitCode, output } = await deployEnding(1, versionId)
+			expect(exitCode).toBe(1)
+			expect(output).toContain('Deployment failed: Wrangler ended with code 1')
+			expect(output).not.toContain('Deployed successfully!')
+		}
+	})
+
 	test('a deploy record with no version id is a dry run or an abort, not a deploy', async () => {
 		await writeAccountProjectFiles(projectDir, { accountId: TEST_ACCOUNT_ID })
 		process.env.CLOUDFLARE_API_TOKEN = 'test-token'

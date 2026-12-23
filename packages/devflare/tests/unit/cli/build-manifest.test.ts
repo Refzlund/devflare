@@ -207,4 +207,26 @@ describe('build-manifest', () => {
 		expect(warning).toContain('preview')
 		expect(warning).toContain('production')
 	})
+
+	test('a build without --env is the production target, unless the environment changes the config', () => {
+		const target = (environment?: string) => ({
+			devflareVersion: '1.0.0',
+			intendedTarget: { environment, preview: false }
+		})
+		const built = createBuildManifest(baseConfig, target())
+		const drift = (config: typeof baseConfig, environment: string) =>
+			formatDriftWarning(compareManifests(built, createBuildManifest(config, target(environment))))
+
+		expect(drift(baseConfig, 'production')).toBeNull()
+		expect(drift({ ...baseConfig, name: 'other' }, 'production')).toContain('target differs')
+		expect(drift(baseConfig, 'preview')).toContain('target differs')
+	})
+
+	test('the drift message does not ask for an option the deploy does not need', () => {
+		const manifest = (devflareVersion: string) =>
+			createBuildManifest(baseConfig, { devflareVersion, intendedTarget: { preview: false } })
+		const warning = formatDriftWarning(compareManifests(manifest('1.0.0'), manifest('1.0.1')))
+		expect(warning).toContain('The deploy goes on')
+		expect(warning).not.toContain('--force')
+	})
 })
